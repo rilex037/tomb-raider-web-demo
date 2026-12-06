@@ -20,6 +20,10 @@ export interface PhysicsState {
   velocity: THREE.Vector3;
   isOnGround: boolean;
   cameraRotationY: number;
+  groundNormal?: THREE.Vector3;   // surface under Lara (when grounded or sliding)
+  slopeAngle?: number;            // degrees from horizontal of that surface
+  sliding?: boolean;              // standing on a surface steeper than the walkable limit
+
 }
 
 export interface PointerLockState {

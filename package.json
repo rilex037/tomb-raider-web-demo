@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "vite --port 4200 --host",
     "lint": "eslint src",
-    "lint:fix": "eslint src --fix"
+    "lint:fix": "eslint src --fix",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "three": "^0.128.0"

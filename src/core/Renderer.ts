@@ -6,13 +6,14 @@ export class Renderer {
   constructor() {
     this.renderer = new THREE.WebGLRenderer();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(0.75);
+    this.renderer.setPixelRatio(window.devicePixelRatio);   // native resolution — no upscale blur
     document.body.appendChild(this.renderer.domElement);
 
     window.addEventListener('resize', this.handleWindowResize.bind(this));
   }
 
   private handleWindowResize(): void {
+    this.renderer.setPixelRatio(window.devicePixelRatio);   // e.g. dragged between monitors
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   }
 

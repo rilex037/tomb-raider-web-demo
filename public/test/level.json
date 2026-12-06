@@ -1,0 +1,43 @@
+{
+  "format": "lara-level",
+  "version": 1,
+  "blockScale": 0.5,
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "ambient": 0.18,
+  "laraSpawn": [
+    0,
+    -0.24,
+    2
+  ],
+  "lights": [
+    {
+      "id": "L1",
+      "type": "point",
+      "pos": [
+        0,
+        2.55,
+        0
+      ],
+      "hue": [
+        0.72,
+        0.85,
+        1
+      ],
+      "mul": 1.1,
+      "intensity": 1.6,
+      "range": 10,
+      "cone": 36,
+      "penumbra": 0.3,
+      "yaw": 0,
+      "pitch": -90,
+      "shadows": false,
+      "beam": false,
+      "beamI": 0.5
+    }
+  ],
+  "events": []
+}

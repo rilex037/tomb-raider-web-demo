@@ -4,6 +4,10 @@ import { fileURLToPath, URL } from 'node:url';
 export default defineConfig({
   root: 'src',
   publicDir: '../public',
+  build: {
+    outDir: '../dist',
+    emptyOutDir: true,
+  },
   server: {
     hmr: {
       port: 4200,

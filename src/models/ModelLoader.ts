@@ -12,26 +12,37 @@ export class ModelLoader {
     return new Promise((resolve, reject) => {
       this.gltfLoader.load(
         url,
-        (gltf) => {
-          const model = gltf.scene;
-          model.position.y = 0.5;
-          resolve(model);
-        },
+        (gltf) => resolve(gltf.scene),
         undefined,
         reject
       );
     });
   }
 
-  public applyCustomShadersToModel(
-    model: THREE.Group,
-    _lightmapTexture: THREE.Texture,
-    createCustomShaderMaterial: (baseTexture: THREE.Texture) => THREE.ShaderMaterial
-  ): void {
-    model.traverse((child) => {
-      if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
-        child.material = createCustomShaderMaterial(child.material.map || new THREE.Texture());
-      }
+  /** Parse an in-memory .glb (e.g. a blob out of a 3dcraft project zip). Textures are embedded. */
+  public async parseModel(data: Uint8Array): Promise<THREE.Group> {
+    const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    return new Promise((resolve, reject) => {
+      this.gltfLoader.parse(ab, '', (gltf) => resolve(gltf.scene), reject);
     });
+  }
+
+  /** Swap every glTF material for the shared retro object shader. The factory gets the source
+   *  material too, so cut-out (alphaTest) and double-sided settings survive. */
+  public applyCustomShadersToModel(
+    model: THREE.Object3D,
+    createCustomShaderMaterial: (baseTexture: THREE.Texture, source: THREE.Material) => THREE.ShaderMaterial
+  ): THREE.ShaderMaterial[] {
+    const applied: THREE.ShaderMaterial[] = [];
+    model.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const src = mesh.material as THREE.Material & { map?: THREE.Texture | null };
+      if (Array.isArray(src)) return;
+      const m = createCustomShaderMaterial(src.map || new THREE.Texture(), src);
+      mesh.material = m;
+      applied.push(m);
+    });
+    return applied;
   }
 }
