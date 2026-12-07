@@ -9,16 +9,26 @@ uniform vec3 lightColor;
 uniform vec3 baseColor;
 uniform vec2 textureResolution;
 uniform float alphaCutoff;
+uniform float texelCenter;      // 1 = sample the middle of each quantised texel (no bleeding from neighbours)
 varying vec2 vUv;
+#ifdef SHADE_NORMAL
+uniform vec3 lightDirView;      // Lara only: direction to the dominant light, view space
+uniform float shadeAmount;
+varying vec3 vN;
+#endif
 #ifdef USE_COLOR
 varying vec3 vLit;
 #endif
 
 void main() {
-  vec2 ditheredUV = floor(vUv * textureResolution) / textureResolution;
+  vec2 ditheredUV = (floor(vUv * textureResolution) + 0.5 * texelCenter) / textureResolution;
   vec4 tex = texture2D(baseTexture, ditheredUV);
   if (tex.a < alphaCutoff) discard;
   vec3 light = lightColor;
+#ifdef SHADE_NORMAL
+  float ndl = dot(normalize(vN), lightDirView) * 0.5 + 0.5;       // half-lambert: TR's gouraud-lit look, no pitch-black side
+  light *= (1.0 - shadeAmount) + shadeAmount * 1.35 * ndl;
+#endif
 #ifdef USE_COLOR
   light *= vLit;
 #endif

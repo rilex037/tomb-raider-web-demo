@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
 // Free-form editor camera (Unity / Blender / Unreal feel):
-//   RMB + mouse   look around        RMB + W A S D Q E   fly (Shift = fast, Ctrl = slow)
+//   RMB + mouse   look around        RMB + W A S D Q E   fly (slow by default; hold SPACE = fast ×4, Shift ×2, Ctrl = crawl)
 //   MMB drag      pan                Alt + LMB drag      orbit the pivot
-//   wheel         dolly toward the view centre (Shift = faster)
+//   wheel         fast dolly forward/back (Shift = even faster)
 //   F             frame the selection / Lara (host callback)
 // The camera is a plain yaw/pitch + position; orbit/pan are done by moving the position around
 // a pivot, so nothing is ever locked to Lara.
@@ -14,7 +14,7 @@ export class EditorCamera {
   private keys = new Set<string>();
   private mode: 'none' | 'look' | 'pan' | 'orbit' = 'none';
   private active = false;
-  private speed = 6;                        // m/s, scroll while flying changes it
+  private speed = 2.5;                      // m/s base fly speed; SPACE multiplies it
   getPivot: (() => THREE.Vector3 | null) | null = null;
   onFrame: (() => void) | null = null;
 
@@ -47,8 +47,7 @@ export class EditorCamera {
     canvas.addEventListener('wheel', (e) => {
       if (!this.active) return;
       e.preventDefault();
-      if (this.mode === 'look') { this.speed = THREE.MathUtils.clamp(this.speed * (e.deltaY < 0 ? 1.25 : 0.8), 0.5, 80); return; }
-      const step = Math.max(0.15, this.pivotDist * 0.12) * (e.shiftKey ? 3 : 1) * (e.deltaY < 0 ? 1 : -1);
+      const step = Math.max(0.8, this.pivotDist * 0.25) * (e.shiftKey ? 3 : 1) * (e.deltaY < 0 ? 1 : -1);
       this.pos.addScaledVector(this.forward(), step);
       this.pivotDist = THREE.MathUtils.clamp(this.pivotDist - step, 0.5, 80);
     }, { passive: false });
@@ -57,6 +56,7 @@ export class EditorCamera {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
       this.keys.add(e.code);
+      if (e.code === 'Space' && this.mode === 'look') e.preventDefault();
       if (e.code === 'KeyF' && !e.repeat) this.onFrame?.();
     });
     document.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -88,9 +88,9 @@ export class EditorCamera {
       const f = this.forward(), r = this.right();
       if (k.has('KeyW')) v.add(f); if (k.has('KeyS')) v.sub(f);
       if (k.has('KeyD')) v.add(r); if (k.has('KeyA')) v.sub(r);
-      if (k.has('KeyE') || k.has('Space')) v.y += 1; if (k.has('KeyQ')) v.y -= 1;
+      if (k.has('KeyE')) v.y += 1; if (k.has('KeyQ')) v.y -= 1;
       if (v.lengthSq() > 0) {
-        const m = (k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1) * (k.has('ControlLeft') ? 0.25 : 1);
+        const m = (k.has('Space') ? 4 : 1) * (k.has('ShiftLeft') || k.has('ShiftRight') ? 2 : 1) * (k.has('ControlLeft') ? 0.25 : 1);
         this.pos.addScaledVector(v.normalize(), this.speed * m * dt);
       }
     }

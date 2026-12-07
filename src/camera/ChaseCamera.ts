@@ -38,7 +38,8 @@ export class ChaseCamera {
       this.yaw += Math.atan2(Math.sin(want - this.yaw), Math.cos(want - this.yaw)) * (1 - Math.exp(-3 * dt));
     }
 
-    const look = new THREE.Vector3(lara.pos.x, lara.pos.y + T.cameraHeight + h.look, lara.pos.z).add(lara.vis);
+    const rp = lara.rig.root.position;      // interpolated: the camera must follow what is drawn, not the 30 Hz sim position
+    const look = new THREE.Vector3(rp.x, rp.y + T.cameraHeight + h.look, rp.z);
     const pitch = THREE.MathUtils.clamp(this.pitch + h.pitch, -0.5, 1.4);
     const dist = this.dist * h.dist;
     const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch));

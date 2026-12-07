@@ -79,8 +79,10 @@ def main():
     conv = lambda v: [-v[0] * S, -v[1] * S, v[2] * S]
 
     def build(m, shift=(0, 0, 0)):
-        """flat-shaded mesh, one vertex per polygon corner. returns arrays + source vertex index per corner"""
-        pos = []; uv = []; idx = []; src = []
+        """one vertex per polygon corner (so each polygon keeps its own UVs) but SMOOTH vertex normals from the WAD.
+        UVs are pulled ~1 atlas pixel toward the polygon centre (half a retro texel at laraTexScale 0.5) so nearest sampling never bleeds into a neighbour."""
+        pos = []; nrm = []; uv = []; idx = []; src = []
+        W_, H_ = wad.mapwidth, wad.mapheight
         for p in m.polygons:
             face = list(p.face)
             a_, b_, c_, d_ = p.tbox
@@ -89,22 +91,28 @@ def main():
             else:
                 o = p.order
                 uvs = [a_, b_, d_] if o == 0 else [b_, c_, a_] if o == 2 else [c_, d_, b_] if o == 4 else [d_, a_, c_]
+            cu = sum(u for u, v in uvs) / len(uvs); cv = sum(v for u, v in uvs) / len(uvs)
             base = len(pos) // 3
             for vi, (u, v) in zip(face, uvs):
                 vx, vy, vz = m.vertices[vi]
                 pos += conv((vx + shift[0], vy + shift[1], vz + shift[2]))
-                uv += [u, 1 - v]
+                n = m.normals[vi] if m.normals else (0, -1, 0)
+                nrm += [-n[0], -n[1], n[2]]
+                du, dv = (cu - u) * W_, (cv - v) * H_
+                dist = math.hypot(du, dv)
+                t = 0 if dist < 1e-6 else min(0.45, 1.05 / dist)
+                uv += [u + (cu - u) * t, 1 - (v + (cv - v) * t)]
                 src.append(vi)
             tris = [(0, 1, 2)] if len(face) == 3 else [(0, 1, 2), (0, 2, 3)]
-            for t in tris:
-                idx += [base + t[0], base + t[1], base + t[2]]
-        return pos, uv, idx, src
+            for t_ in tris:
+                idx += [base + t_[0], base + t_[1], base + t_[2]]
+        return pos, uv, idx, src, nrm
 
     # ---- rigid skin segments (positions relative to their own joint) ----
     meshes = []
     for m in skin.meshes:
-        pos, uv, idx, _ = build(m)
-        meshes.append({'pos': [round(x, 5) for x in pos], 'uv': [round(x, 5) for x in uv], 'idx': idx})
+        pos, uv, idx, _, nrm = build(m)
+        meshes.append({'pos': [round(x, 5) for x in pos], 'nrm': [round(x, 3) for x in nrm], 'uv': [round(x, 5) for x in uv], 'idx': idx})
 
     # ---- joint (seam) meshes: bind-pose model-space positions, each vertex follows bone b0, blended with b1 by w ----
     SK = ['HIPS', 'LEFT_THIGH', 'LEFT_SHIN', 'LEFT_FOOT', 'RIGHT_THIGH', 'RIGHT_SHIN', 'RIGHT_FOOT', 'TORSO', 'RIGHT_UPPER_ARM',
@@ -124,7 +132,7 @@ def main():
             i += 1
     jm = []
     for j, m in enumerate(jmesh.meshes):
-        pos, uv, idx, src = build(m, shift=tuple(joint_piv[j]))      # bind world = pivot + local
+        pos, uv, idx, src, nrm = build(m, shift=tuple(joint_piv[j]))      # bind world = pivot + local
         mp = mapping.get(JN[j], {})
         bones = {SK.index(b): vs for b, vs in mp.items()}
         b0 = []; b1 = []; w = []
@@ -136,7 +144,7 @@ def main():
             else:   # unlisted vertex: halfway between the two bones of this seam
                 x = allb[0]; y = allb[1] if len(allb) > 1 else allb[0]
                 b0.append(x); b1.append(y); w.append(0.5 if x != y else 0.0)
-        jm.append({'pos': [round(x, 5) for x in pos], 'uv': [round(x, 5) for x in uv], 'idx': idx, 'b0': b0, 'b1': b1, 'w': w})
+        jm.append({'pos': [round(x, 5) for x in pos], 'nrm': [round(x, 3) for x in nrm], 'uv': [round(x, 5) for x in uv], 'idx': idx, 'b0': b0, 'b1': b1, 'w': w})
     pivot_model = [conv(p) for p in skin_piv]   # bind pivots of the skin bones, game axes
 
     # ---- texture atlas ----

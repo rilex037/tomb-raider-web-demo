@@ -31,12 +31,13 @@ export const ST = {
   WALK: 0, RUN: 1, STOP: 2, JUMP: 3, POSE: 4, BACK_FAST: 5, TURN_R: 6, TURN_L: 7, DEATH: 8, FALL: 9, HANG: 10, REACH: 11, SPLAT: 12,
   LAND: 14, COMPRESS: 15, BACK: 16, GRABBING: 19, TURN_FAST: 20, STEP_R: 21, STEP_L: 22, ROLL_B: 23, SLIDE: 24, JUMP_BACK: 25,
   JUMP_R: 26, JUMP_L: 27, JUMP_UP: 28, FALL_BACK: 29, HANG_L: 30, HANG_R: 31, SLIDE_BACK: 32, ROLL_F: 45, SWAN: 52, FAST_DIVE: 53,
+  CROUCH: 71, CRAWL: 80, CRAWL_F: 81, CRAWL_TL: 84, CRAWL_TR: 85, CRAWL_B: 86, CROUCH_TL: 105, CROUCH_TR: 106,
 } as const;
 // ---- animation indices used by the handlers (same numbering as OpenLara / the TR4 WAD) ----
 const A = {
   RUN: 0, STAND_L: 2, STAND_R: 3, STAND: 11, LANDING: 24, FALL_HANG: 98, SMASH_JUMP: 32, FALL_FORTH: 34, CLIMB_3: 42, CLIMB_2: 50,
   SMASH_RUN_L: 53, SMASH_RUN_R: 54, RUN_ASC_L: 55, RUN_ASC_R: 56, WALK_ASC_L: 57, WALK_ASC_R: 58, WALK_DESC_R: 59, WALK_DESC_L: 60,
-  BACK_DESC_L: 61, BACK_DESC_R: 62, SLIDE_FORTH: 70, FALL_BACK: 93, HANG: 96, STAND_NORMAL: 103, SLIDE_BACK: 104, ROLL_BEGIN: 146,
+  BACK_DESC_L: 61, BACK_DESC_R: 62, SLIDE_FORTH: 70, FALL_BACK: 93, HANG: 96, STAND_NORMAL: 103, SLIDE_BACK: 104, ROLL_BEGIN: 146, HANG_TO_CROUCH: 287,
 } as const;
 
 export interface LaraInput {
@@ -87,6 +88,8 @@ export class LaraController {
   private buf = new Float32Array(3 + NJ * 4);
   private fallStartY = 0;
   private screamed = false;
+  private crouchWanted = false;
+  private prevCrouch = false;
 
   constructor(rig: WadRig, wad: WadData, hooks: Hooks) {
     this.rig = rig; this.wad = wad; this.hooks = hooks;
@@ -106,7 +109,7 @@ export class LaraController {
   warp(p: THREE.Vector3, yaw?: number): void {
     this.pos.copy(p); if (yaw !== undefined) this.yaw = yaw;
     this.hSpeed = 0; this.vSpeed = 0; this.gravity = false; this.turnSpeed = 0; this.tilt = 0; this.vis.set(0, 0, 0);
-    this.health = T.maxHealth; this.deadTicks = 0; this.moveAngle = this.yaw;
+    this.health = T.maxHealth; this.deadTicks = 0; this.moveAngle = this.yaw; this.crouchWanted = false;
     this.animSet(A.STAND_NORMAL, true);
     this.snapRender();
   }
@@ -139,7 +142,7 @@ export class LaraController {
     this.vis.multiplyScalar(Math.exp(-14 * dt));
   }
 
-  renderFrame(alpha?: number): void { if (alpha !== undefined) this.draw(); }
+  renderFrame(): void { this.draw(); }
 
   snapRender(): void { this.prevPos.copy(this.pos); this.prevYaw = this.yaw; this.acc = 0; this.draw(); }
 
@@ -282,7 +285,7 @@ export class LaraController {
     if (w) {
       const c = new THREE.Vector3(), n = new THREE.Vector3();
       const R = 100 * S, base = (384 * S) + 0.02;
-      const hs = height > 800 ? [base, 1.05, height * S - R] : [base, 1.0, height * S - R];
+      const hs = height > 800 ? [base, 1.05, height * S - R] : height < 600 ? [base, height * S - R] : [base, 1.0, height * S - R];   // crouched: no chest sphere
       let ox = 0, oz = 0, ceilHit = false;
       for (const h of hs) {
         c.set(p.x + ox, p.y + h, p.z + oz);
@@ -295,13 +298,26 @@ export class LaraController {
     }
     // TR floor / ceiling rules for the front probe
     const bad = ci.f.floor === WALL || ci.f.floor < ci.gapNeg || ci.f.floor > ci.gapPos;
-    if (bad) ci.type = 'FRONT';
+    if (bad) {
+      ci.type = 'FRONT';
+      if (ci.f.floor !== WALL) {
+        // TR's collision shift: the floor ahead is a drop/step she may not take, so push her back until the probe is legal
+        // again — an invisible wall exactly at the edge (this is what makes Walk stop AT the edge instead of over it)
+        let sft = 0.02; const maxS = r + 0.35;
+        for (; sft <= maxS; sft += 0.02) {
+          const q = this.probe(p.x + dx * (r - sft), p.z + dz * (r - sft), height, p).p;
+          if (!(q.floor === WALL || q.floor < ci.gapNeg || q.floor > ci.gapPos)) break;
+        }
+        if (sft <= maxS) { ci.offset.x -= dx * sft; ci.offset.z -= dz * sft; }
+      }
+    }
     else if (ci.stopOnSlant && f.hit && f.hit.ny < slideCos && ci.f.floor < ci.m.floor) ci.type = 'FRONT';
     if (ci.f.ceil !== WALL && ci.f.ceil > ci.gapCeil) ci.type = ci.type === 'FRONT' ? 'FRONT' : 'FRONT_CEIL';
     if (ci.type === 'NONE' && ci.m.ceil > ci.gapCeil && ci.m.ceil !== -DEEP) ci.type = 'CEIL';
   }
 
-  private cAngle(deltaTR: number): void { this.moveAngle = this.yaw - deltaTR; this.ci.angle = this.moveAngle; }
+  /** deltaDeg in TR convention: + = to her RIGHT. (this world's yaw is + = LEFT, hence the minus) */
+  private cAngle(deltaDeg: number): void { this.moveAngle = this.yaw - deltaDeg * D2R; this.ci.angle = this.moveAngle; }
   private applyOffset(): void { this.pos.add(this.ci.offset); this.ci.offset.set(0, 0, 0); }
 
   private cDefault(): void { const c = this.ci; c.gapPos = 384; c.gapNeg = -384; c.gapCeil = 0; c.stopOnSlant = true; this.collideRoom(762); }
@@ -311,10 +327,10 @@ export class LaraController {
     this.animSet(A.STAND, true); this.goal = this.stateId; this.hSpeed = 0; this.vSpeed = 0; this.gravity = false;
     return true;
   }
-  private checkWall(): boolean {
+  private checkWall(stopGoal: number = ST.STOP): boolean {
     const c = this.ci;
     if (c.type === 'FRONT' || c.type === 'FRONT_CEIL') {
-      this.applyOffset(); this.goal = ST.STOP; this.hSpeed = 0; this.gravity = false; return true;
+      this.applyOffset(); this.goal = stopGoal; this.hSpeed = 0; this.gravity = false; return true;
     }
     this.applyOffset();
     return false;
@@ -357,17 +373,27 @@ export class LaraController {
   private findLedge(heading: number, heights: number[], reach: number, topMin: number, topMax: number, at = this.pos): Ledge | null {
     const w = this.world; if (!w) return null;
     const fx = Math.sin(heading), fz = Math.cos(heading);
+    // nearest wall hit over all probe heights (a hole at one height must not hide the wall at another);
+    // steep or overhanging faces (anything the ledge test can not stand on, ~37°+ off vertical) count as wall so slanted brickwork can be climbed like a vertical face
     let wall: ReturnType<CollisionWorld['ray']> = null;
     for (const h of heights) {
       const r = w.ray(at.x, at.y + h, at.z, fx, 0, fz, reach);
-      if (r && Math.abs(r.ny) < 0.35) { wall = r; break; }
+      if (r && Math.abs(r.ny) < 0.8 && (!wall || r.t < wall.t)) wall = r;
     }
     if (!wall) return null;
     const nl = Math.hypot(wall.nx, wall.nz) || 1, nx = wall.nx / nl, nz = wall.nz / nl;
-    if (-(nx * fx + nz * fz) < Math.cos(35 * D2R)) return null;
-    const px = wall.x - nx * 0.12, pz = wall.z - nz * 0.12;
-    const top = w.floor(px, pz, topMax, topMin);
-    if (!top || top.ny < Math.cos(T.walkSlopeDeg * D2R) - 0.06 || top.y < wall.y - 0.02) return null;
+    if (-(nx * fx + nz * fz) < Math.cos(40 * D2R)) return null;
+    // ledge top: sample across the wall (centre first) so a hole / window right in front doesn't veto the climb
+    const tx = -nz, tz = nx, okCos = Math.cos(T.walkSlopeDeg * D2R) - 0.06;
+    let top: { y: number; ny: number } | null = null, topSide: { y: number; ny: number } | null = null;
+    for (const off of [0, 0.25, -0.25, 0.5, -0.5]) {
+      const t = w.floor(wall.x - nx * 0.12 + tx * off, wall.z - nz * 0.12 + tz * off, topMax, topMin);
+      if (!t || t.ny < okCos || t.y < wall.y - 0.02) continue;
+      if (off === 0) { top = t; break; }
+      if (!topSide || t.y > topSide.y) topSide = t;
+    }
+    top = top ?? topSide;
+    if (!top) return null;
     const c = w.ceiling(wall.x - nx * 0.3, wall.z - nz * 0.3, top.y + 0.02, top.y + 6);
     const ex = wall.x - nx * 0.5, ez = wall.z - nz * 0.5;
     const eh = w.floor(ex, ez, top.y + 0.25, top.y - 0.25);
@@ -385,13 +411,17 @@ export class LaraController {
     const rel = -(L.topY - y) * U;                   // TR floor delta, negative
     if (Math.abs(wrapPi(Math.atan2(-L.nx, -L.nz) - this.yaw)) > 30 * D2R) return false;
     const align = () => { this.yaw = Math.atan2(-L.nx, -L.nz); this.moveAngle = this.yaw; this.pos.x = L.wx + L.nx * 100 * S; this.pos.z = L.wz + L.nz * 100 * S; };
+    const low = L.headroom < T.standHeight;                       // not enough room to end standing
+    const lowOk = !low || (T.lowCeilingClimb && L.headroom >= T.crouchClearance);   // …but enough to end crouched
     if (rel >= -640 && rel <= -384) {
-      if (L.headroom < T.standHeight || !L.endOk) return false;
+      if (!lowOk || !L.endOk) return false;
+      if (low) this.crouchWanted = true;                          // she comes out of the climb straight into a crouch
       this.animSet(A.CLIMB_2, true); this.pos.y -= (512 + rel) * -1 * S * -1; this.pos.y += (512 + rel) * -S;
       align(); this.hooks.emit('climb', { kind: 'CLIMB_2', rise: L.topY - y, ledgeY: L.topY }); return true;
     }
     if (rel >= -896 && rel < -640) {
-      if (L.headroom < T.standHeight || !L.endOk) return false;
+      if (!lowOk || !L.endOk) return false;
+      if (low) this.crouchWanted = true;
       this.animSet(A.CLIMB_3, true); this.pos.y += (768 + rel) * -S;
       align(); this.hooks.emit('climb', { kind: 'CLIMB_3', rise: L.topY - y, ledgeY: L.topY }); return true;
     }
@@ -438,6 +468,13 @@ export class LaraController {
     this.prevPos.copy(this.pos); this.prevYaw = this.yaw;
     this.newCI();
     this.ci.radius = 100;
+    {   // C toggles crouch (only while she is standing/crouching/crawling)
+      const i = this.inp(), sid = this.stateId;
+      const ground = sid === ST.STOP || sid === ST.POSE || sid === ST.LAND || sid === ST.CROUCH || sid === ST.CRAWL || sid === ST.CRAWL_F || sid === ST.CRAWL_B
+        || sid === ST.CRAWL_TL || sid === ST.CRAWL_TR || sid === ST.CROUCH_TL || sid === ST.CROUCH_TR;
+      if (i.crouch && !this.prevCrouch && ground) this.crouchWanted = !this.crouchWanted;
+      this.prevCrouch = i.crouch;
+    }
     this.sHandler();
     this.tilt = this.tilt > 0 ? Math.max(0, this.tilt - D2R) : Math.min(0, this.tilt + D2R);
     this.turnSpeed = this.turnSpeed > 0 ? Math.max(0, this.turnSpeed - 2 * D2R) : Math.min(0, this.turnSpeed + 2 * D2R);
@@ -469,20 +506,20 @@ export class LaraController {
     return false;
   }
   /** can she move toward (angleDeltaTR) for `radius` units without hitting something (OpenLara s_checkFront) */
-  private sCheckFront(angleDeltaTR: number, radius: number): boolean {
+  private sCheckFront(angleDeltaDeg: number, radius: number): boolean {
     const saveCI = this.ci, saveMove = this.moveAngle;
     this.newCI();
     const c = this.ci;
-    c.radius = radius; c.angle = this.yaw - angleDeltaTR; c.gapPos = DEEP; c.gapNeg = -384; c.stopOnSlant = true; c.gapCeil = 0;
-    if (Math.abs(angleDeltaTR) > 3 && this.inp().walk) c.gapPos = 384;
+    c.radius = radius; c.angle = this.yaw - angleDeltaDeg * D2R; c.gapPos = DEEP; c.gapNeg = -384; c.stopOnSlant = true; c.gapCeil = 0;
+    if (this.inp().walk) c.gapPos = 384;      // Walk held = 'safe walk': never step off a drop deeper than 384 u (0.75 m)
     this.collideRoom(762);
     const blocked = c.type === 'FRONT' || c.type === 'FRONT_CEIL';
     this.ci = saveCI; this.moveAngle = saveMove;
     return !blocked;
   }
-  private sGetFront(angleDeltaTR: number): boolean {
+  private sGetFront(angleDeltaDeg: number): boolean {
     // floor 256 units ahead (OpenLara s_getFront): not a wall and not more than a step higher
-    const a = this.yaw - angleDeltaTR, x = this.pos.x + Math.sin(a) * 0.5, z = this.pos.z + Math.cos(a) * 0.5;
+    const a = this.yaw - angleDeltaDeg * D2R, x = this.pos.x + Math.sin(a) * 0.5, z = this.pos.z + Math.cos(a) * 0.5;
     const p = this.probe(x, z, 762, this.pos).p;
     return p.floor !== WALL && p.floor >= -384;
   }
@@ -517,6 +554,7 @@ export class LaraController {
         if (this.sCheckDeath(ST.DEATH)) return;
         if (this.sCheckRoll()) return;
         G(ST.STOP);
+        if (this.crouchWanted && !this.mods.noJump) { G(ST.CROUCH); break; }
         if (i.walk) {
           if (i.left && this.sCheckFront(-90 * 1, 116)) G(ST.STEP_L);
           else if (i.right && this.sCheckFront(90, 116)) G(ST.STEP_R);
@@ -593,8 +631,39 @@ export class LaraController {
       case ST.HANG_R: if (!i.right) G(ST.HANG); break;
       case ST.SWAN: this.sCheckFall(); break;
       case ST.FAST_DIVE: break;
+      // ---- TR4 crouch / crawl ----
+      case ST.CROUCH:
+        G(ST.CROUCH);
+        if (!this.crouchWanted && this.canStand()) G(ST.STOP);
+        else if (i.left) { this.turnSpeed = 4.2 * D2R; G(ST.CROUCH_TL); }
+        else if (i.right) { this.turnSpeed = -4.2 * D2R; G(ST.CROUCH_TR); }
+        else if (i.up || i.down) G(ST.CRAWL);
+        break;
+      case ST.CROUCH_TL: this.turnSpeed = 4.2 * D2R; if (!i.left) G(ST.CROUCH); break;
+      case ST.CROUCH_TR: this.turnSpeed = -4.2 * D2R; if (!i.right) G(ST.CROUCH); break;
+      case ST.CRAWL:
+        G(ST.CRAWL);
+        if (i.up) G(ST.CRAWL_F); else if (i.down) G(ST.CRAWL_B);
+        else if (i.left) { this.turnSpeed = 4.2 * D2R; G(ST.CRAWL_TL); } else if (i.right) { this.turnSpeed = -4.2 * D2R; G(ST.CRAWL_TR); }
+        else if (!this.crouchWanted && this.canStand()) G(ST.CROUCH);
+        break;
+      case ST.CRAWL_F:
+        G(i.up ? ST.CRAWL_F : ST.CRAWL);
+        if (i.left) this.turnSpeed = 3.2 * D2R; else if (i.right) this.turnSpeed = -3.2 * D2R;
+        break;
+      case ST.CRAWL_B:
+        G(i.down ? ST.CRAWL_B : ST.CRAWL);
+        if (i.left) this.turnSpeed = 3.2 * D2R; else if (i.right) this.turnSpeed = -3.2 * D2R;
+        break;
+      case ST.CRAWL_TL: this.turnSpeed = 4.2 * D2R; if (!i.left) G(ST.CRAWL); break;
+      case ST.CRAWL_TR: this.turnSpeed = -4.2 * D2R; if (!i.right) G(ST.CRAWL); break;
       default: break;
     }
+  }
+  /** enough room above her to stand (T.standHeight)? */
+  private canStand(): boolean {
+    const c = this.world?.ceiling(this.pos.x, this.pos.z, this.pos.y + 0.3, this.pos.y + 6);
+    return !c || c.y - this.pos.y >= T.standHeight;
   }
   private sRotateAir(): void {
     const i = this.inp();
@@ -615,6 +684,10 @@ export class LaraController {
   private cJump(): void {
     const c = this.ci, s = this.stateId;
     c.gapPos = DEEP; c.gapNeg = s === ST.REACH ? 0 : -384; c.gapCeil = 192;
+    if (s === ST.JUMP_UP && this.vSpeed < -70) {          // TR4 lara_col_upjump: holding Up/Down while rising nudges her
+      const inp = this.inp();
+      if (inp.up && this.hSpeed < 5) this.hSpeed++; else if (inp.down && this.hSpeed > -5) this.hSpeed -= 2;
+    }
     this.collideRoom(s === ST.JUMP_UP ? 870 : 762);
     if ((s === ST.REACH || s === ST.JUMP_UP) && this.checkHang(s === ST.JUMP_UP ? 870 : 870)) return;
     this.applyOffset();
@@ -658,9 +731,9 @@ export class LaraController {
     this.applyOffset(); this.snapFloor();
   }
   /** hang state: stay glued to the ledge, shimmy along it, let go when Action is released */
-  private cHang(deltaTR: number): void {
+  private cHang(deltaDeg: number): void {
     const i = this.inp();
-    this.moveAngle = this.yaw - deltaTR;
+    this.moveAngle = this.yaw - deltaDeg * D2R;
     if (this.health <= 0 || !i.action || this.mods.noGrab) {
       this.animSet(A.FALL_HANG, true);
       this.hSpeed = 2; this.vSpeed = 1; this.gravity = true; this.fallStartY = this.pos.y; this.screamed = false;
@@ -672,7 +745,7 @@ export class LaraController {
     this.vSpeed = 0; this.gravity = false;
     const top = this.wad.top(this.anim, this.frame) * S;
     const L = this.findLedge(this.yaw, [top - 0.3], 0.2 + 0.45, this.pos.y + top - 0.45, this.pos.y + top + 0.45);
-    const lateral = deltaTR !== 0;
+    const lateral = deltaDeg !== 0;
     // blocked sideways by a wall (inner corner)?
     let blocked = false;
     if (lateral && this.world) {
@@ -687,8 +760,12 @@ export class LaraController {
     this.pos.x = L.wx + L.nx * 100 * S; this.pos.z = L.wz + L.nz * 100 * S;
     const dy = L.topY - top - this.pos.y; if (Math.abs(dy) < 0.5) this.pos.y += dy;
     this.yaw += wrapPi(Math.atan2(-L.nx, -L.nz) - this.yaw) * 0.5;
-    if (!lateral && i.up && this.goal === ST.HANG) {
-      if (L.headroom >= T.standHeight && L.endOk && !this.mods.noClimb) this.goal = ST.GRABBING;
+    if (!lateral && i.up && this.goal === ST.HANG && L.endOk && !this.mods.noClimb) {
+      if (L.headroom >= T.standHeight) this.goal = ST.GRABBING;                                   // CLIMB_ON (anim 97)
+      else if (L.headroom >= T.crouchClearance) {                                                  // TR4 HANG_TO_CROUCH (anim 287)
+        this.animSet(A.HANG_TO_CROUCH, true); this.crouchWanted = true;
+        this.hooks.emit('climb', { kind: 'HANG_TO_CROUCH', rise: L.topY - this.pos.y, ledgeY: L.topY });
+      }
     }
   }
 
@@ -800,6 +877,18 @@ export class LaraController {
       case ST.HANG_L: this.cHang(-90); break;
       case ST.HANG_R: this.cHang(90); break;
       case ST.SWAN: case ST.FAST_DIVE: this.cAngle(0); this.cJump(); break;
+      case ST.CROUCH: case ST.CROUCH_TL: case ST.CROUCH_TR: case ST.CRAWL: case ST.CRAWL_TL: case ST.CRAWL_TR:
+        this.vSpeed = 0; this.gravity = false; this.cAngle(0);
+        c.gapPos = 384; c.gapNeg = -384; c.gapCeil = 0; c.stopOnSlant = true; this.collideRoom(496);
+        if (this.checkFall(100)) return;
+        if (this.checkSlide()) return;
+        this.applyOffset(); this.snapFloor(); break;
+      case ST.CRAWL_F: case ST.CRAWL_B:       // crawl-back's animation speed is already negative: move along her facing
+        this.vSpeed = 0; this.gravity = false; this.cAngle(0);
+        c.gapPos = 255; c.gapNeg = -255; c.gapCeil = 0; c.stopOnSlant = true; this.collideRoom(496);
+        if (this.checkWall(ST.CRAWL)) { this.snapFloor(); return; }
+        if (this.checkFall(300)) return;
+        this.snapFloor(); break;
       default: break;
     }
   }
@@ -811,6 +900,7 @@ export class LaraController {
     if (s === ST.HANG || s === ST.HANG_L || s === ST.HANG_R || s === ST.GRABBING) { pitch = 0.25; dist = 1.25; look = -0.35; }
     else if (s === ST.REACH || s === ST.JUMP_UP) { yaw = 0.55; pitch = 0.1; dist = 1.1; }
     else if (s === ST.SLIDE || s === ST.SLIDE_BACK) { pitch = 0.18; dist = 1.1; }
+    else if (s === ST.CROUCH || s === ST.CRAWL || s === ST.CRAWL_F || s === ST.CRAWL_B || s === ST.CRAWL_TL || s === ST.CRAWL_TR || s === ST.CROUCH_TL || s === ST.CROUCH_TR) { dist = 0.9; look = -0.45; }
     else if (s === ST.DEATH) { pitch = 0.3; dist = 1.2; }
     else if (s === ST.FALL) { pitch = 0.1; dist = 1.15; }
     const k = 0.08;

@@ -18,12 +18,18 @@
 
 export const T = {
   standHeight: 1.5,        // m — headroom needed to stand up on a ledge (CLIMB_2/3 end standing)
+  crouchClearance: 1.0,    // m — minimum clearance to crouch / crawl (your table)
+  lowCeilingClimb: true,   // vault / pull up onto a ledge whose ceiling is only crouch-high, and end crouched (TR itself refuses the standing climb)
   hangClearance: 0.5,      // m — free space above a ledge to hook the fingers over it
   grabTolerance: 0.12,     // m — extra window when testing "hands crossed the ledge this tick"
 
   // slopes on a mesh (TR floor data stores 2-click vs 3-click slants; a mesh gives a continuous angle)
   walkSlopeDeg: 28,        // ledge tops flatter than this count as standable
   slideSlopeDeg: 31,       // steeper than this she can't climb it, and slides if she stands on it
+
+  // look
+  laraTexScale: 0.5,       // texture quantisation: 1 = atlas resolution, 0.5 = the chunky retro look, 0.25 = very chunky
+  laraShade: 0.45,         // how much the light direction shades her (0 = flat)
 
   maxHealth: 100,
   respawnDelay: 3.0,       // s after the death animation starts

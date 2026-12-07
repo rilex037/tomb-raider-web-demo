@@ -18,8 +18,8 @@ export interface WadAnim {
 interface Json {
   scale: number; joint_count: number;
   joints: Array<{ parent: number; offset: number[] }>;
-  meshes: Array<{ pos: number[]; uv: number[]; idx: number[] }>;
-  jmesh: Array<{ pos: number[]; uv: number[]; idx: number[]; b0: number[]; b1: number[]; w: number[] }>;
+  meshes: Array<{ pos: number[]; nrm: number[]; uv: number[]; idx: number[] }>;
+  jmesh: Array<{ pos: number[]; nrm: number[]; uv: number[]; idx: number[]; b0: number[]; b1: number[]; w: number[] }>;
   pivots: number[][];
   tex: { w: number; h: number };
   anims: Array<{ state: number; dur: number; speed: number; accel: number; fs: number; fe: number; next: number; nextFrame: number;
@@ -104,7 +104,8 @@ export class WadRig {
   readonly root = new THREE.Group();            // origin = Lara's position (floor under her feet), +Z forward, +X her left
   readonly joints: THREE.Group[] = [];
   readonly materials: THREE.ShaderMaterial[] = [];
-  private jm: Array<{ geo: THREE.BufferGeometry; bind: Float32Array; b0: Uint8Array; b1: Uint8Array; w: Float32Array; loc0: Float32Array; loc1: Float32Array }> = [];
+  atlasW = 256; atlasH = 1792;
+  private jm: Array<{ geo: THREE.BufferGeometry; bind: Float32Array; nrm0: Float32Array; b0: Uint8Array; b1: Uint8Array; w: Float32Array; loc0: Float32Array; loc1: Float32Array }> = [];
   private M: THREE.Matrix4[] = [];
   private parent: number[] = [];
   private offs: THREE.Vector3[] = [];
@@ -113,13 +114,20 @@ export class WadRig {
   constructor(wad: WadData, atlas: THREE.Texture, makeMaterial: (tex: THREE.Texture) => THREE.ShaderMaterial) {
     const mat = makeMaterial(atlas);
     mat.side = THREE.DoubleSide;
+    mat.defines = { SHADE_NORMAL: '' };
     mat.uniforms.textureResolution.value.set(wad.json.tex.w, wad.json.tex.h);
     mat.uniforms.alphaCutoff.value = 0.5;
+    mat.uniforms.texelCenter.value = 1;
+    mat.uniforms.lightDirView = { value: new THREE.Vector3(0.3, 1, 0.4).normalize() };
+    mat.uniforms.shadeAmount = { value: 0.45 };
+    mat.needsUpdate = true;
     this.materials.push(mat);
+    this.atlasW = wad.json.tex.w; this.atlasH = wad.json.tex.h;
     const J = wad.json;
-    const mk = (pos: number[], uv: number[], idx: number[]) => {
+    const mk = (pos: number[], uv: number[], idx: number[], nrm: number[]) => {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv), 2));
       geo.setIndex(idx);
       return geo;
@@ -127,7 +135,7 @@ export class WadRig {
     for (let i = 0; i < NJ; i++) {
       const g = new THREE.Group(); g.name = 'j' + i;
       const m = J.meshes[i];
-      const mesh = new THREE.Mesh(mk(m.pos, m.uv, m.idx), mat); mesh.frustumCulled = false;
+      const mesh = new THREE.Mesh(mk(m.pos, m.uv, m.idx, m.nrm), mat); mesh.frustumCulled = false;
       g.add(mesh);
       this.joints.push(g);
       this.M.push(new THREE.Matrix4());
@@ -140,8 +148,9 @@ export class WadRig {
     }
     // seam meshes: positions are in model space at bind pose; rewritten every frame
     for (const m of J.jmesh) {
-      const geo = mk(m.pos, m.uv, m.idx);
+      const geo = mk(m.pos, m.uv, m.idx, m.nrm);
       (geo.getAttribute('position') as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      (geo.getAttribute('normal') as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
       const n = m.b0.length;
       const bind = new Float32Array(m.pos), loc0 = new Float32Array(n * 3), loc1 = new Float32Array(n * 3);
       for (let v = 0; v < n; v++) for (let k = 0; k < 3; k++) {
@@ -150,7 +159,7 @@ export class WadRig {
       }
       const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false;
       this.root.add(mesh);
-      this.jm.push({ geo, bind, b0: Uint8Array.from(m.b0), b1: Uint8Array.from(m.b1), w: Float32Array.from(m.w), loc0, loc1 });
+      this.jm.push({ geo, bind, nrm0: Float32Array.from(m.nrm), b0: Uint8Array.from(m.b0), b1: Uint8Array.from(m.b1), w: Float32Array.from(m.w), loc0, loc1 });
     }
   }
 
@@ -169,6 +178,7 @@ export class WadRig {
     for (const s of this.jm) {
       const pos = (s.geo.getAttribute('position') as THREE.BufferAttribute);
       const arr = pos.array as Float32Array;
+      const narr = (s.geo.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
       for (let i = 0; i < s.b0.length; i++) {
         v.set(s.loc0[i * 3], s.loc0[i * 3 + 1], s.loc0[i * 3 + 2]).applyMatrix4(this.M[s.b0[i]]);
         if (s.w[i] > 0) {
@@ -176,8 +186,12 @@ export class WadRig {
           v.lerp(v2, s.w[i]);
         }
         arr[i * 3] = v.x; arr[i * 3 + 1] = v.y; arr[i * 3 + 2] = v.z;
+        // normal follows the same bone(s): rotate only
+        v.set(s.nrm0[i * 3], s.nrm0[i * 3 + 1], s.nrm0[i * 3 + 2]).transformDirection(this.M[s.b0[i]]);
+        if (s.w[i] > 0) { v2.set(s.nrm0[i * 3], s.nrm0[i * 3 + 1], s.nrm0[i * 3 + 2]).transformDirection(this.M[s.b1[i]]); v.lerp(v2, s.w[i]).normalize(); }
+        narr[i * 3] = v.x; narr[i * 3 + 1] = v.y; narr[i * 3 + 2] = v.z;
       }
-      pos.needsUpdate = true;
+      pos.needsUpdate = true; (s.geo.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
     }
   }
 }

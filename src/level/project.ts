@@ -114,7 +114,7 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
         pos: [pos.x, pos.y, pos.z],
         hue, mul, intensity, range, cone, penumbra,
         yaw: 0, pitch: spot ? -90 : 0,           // spots default to pointing straight down
-        shadows: false,                          // lights authored in 3dcraft start occlusion-free (classic TR look)
+        shadows: true,                           // occluded by default (can be turned off per light in the editor)
         beam, beamI,
       });
     } else if (kind === 0 || kind === 1) {      // model / image: skip the payload

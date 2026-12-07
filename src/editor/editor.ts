@@ -347,7 +347,7 @@ export class LightEditor {
       range: type === 'spot' ? 8 : 5,
       cone: 36, penumbra: 0.3,
       yaw: 0, pitch: -90,
-      shadows: false, beam: false, beamI: 0.5,
+      shadows: true, beam: false, beamI: 0.5,
     };
     this.h.getLights().push(l);
     this.select(l.id);

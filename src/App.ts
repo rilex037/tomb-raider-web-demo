@@ -46,6 +46,7 @@ export class App {
   private triggerEditor!: TriggerEditor;
 
   readonly hooks = new Hooks();
+  readonly tuning = T;            // live tuning object (also editable from the Tuning tab / devtools)
   wad!: WadData;
   wadRig!: WadRig;
   private lara!: LaraController;
@@ -56,11 +57,11 @@ export class App {
   private respawnPoint = new THREE.Vector3();
   private respawnYaw = 0;
   private flags = { god: false, showBoxes: false, hud: true, zoneDebug: false };
-  private acc = 0;
   private lastT = performance.now();
   private hudEl!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private toastTimer = 0;
+  private fpsEl: HTMLDivElement | null = null;
   private levelKey = 'default';
   private fade = 0;
 
@@ -220,7 +221,7 @@ export class App {
       hue: [1.0, 0.86, 0.62], mul: 1.2,
       intensity: 1.5, range: 11,
       cone: 36, penumbra: 0.3, yaw: 0, pitch: -90,
-      shadows: false, beam: false, beamI: 0.5,
+      shadows: true, beam: false, beamI: 0.5,
     }];
     this.ambient = 0.15;
     this.laraSpawn.set(0, this.groundTopAt(0, 0, 2, 1.65) + this.laraFeetOff, 0);
@@ -302,6 +303,7 @@ export class App {
         lightColor: { value: new THREE.Vector3(1, 1, 1) },
         textureResolution: { value: new THREE.Vector2(128.0, 128.0) },
         alphaCutoff: { value: cutout },
+        texelCenter: { value: 0 },
       },
       vertexShader: laraVertexShader,
       fragmentShader: laraFragmentShader,
@@ -577,6 +579,7 @@ export class App {
 #hud .dbg{opacity:.85;white-space:pre}
 #toast{position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:12;font:15px Consolas,Menlo,monospace;color:#f3e7c4;background:rgba(16,13,9,.8);
   border:1px solid #7a6432;padding:6px 14px;border-radius:4px;pointer-events:none;opacity:0;transition:opacity .25s}
+#fps{position:fixed;right:12px;top:10px;z-index:13;font:12px Consolas,Menlo,monospace;color:#d9cfa6;background:rgba(16,13,9,.55);padding:2px 7px;border-radius:3px;pointer-events:none}
 #fade{position:fixed;inset:0;background:#000;z-index:11;pointer-events:none;opacity:0}
 #keys{position:fixed;left:12px;bottom:34px;z-index:10;font:11px/1.5 Consolas,Menlo,monospace;color:#bfb08a;text-shadow:0 1px 2px #000;pointer-events:none;white-space:pre;opacity:.8}`;
     document.head.appendChild(css);
@@ -584,9 +587,10 @@ export class App {
     this.hudEl.innerHTML = '<div class="bar"><i></i></div><div class="dbg"></div>';
     document.body.appendChild(this.hudEl);
     this.toastEl = document.createElement('div'); this.toastEl.id = 'toast'; document.body.appendChild(this.toastEl);
+    this.fpsEl = document.createElement('div'); this.fpsEl.id = 'fps'; document.body.appendChild(this.fpsEl);
     const fade = document.createElement('div'); fade.id = 'fade'; document.body.appendChild(fade);
     const keys = document.createElement('div'); keys.id = 'keys';
-    keys.textContent = 'W/S run·back  A/D turn  Shift walk (A/D = sidestep, stops at edges)\nSpace jump (hold dir)  E / LMB = Action: grab · climb · shimmy  X roll  C crouch\nV camera-relative mode · mouse look · wheel zoom · TAB editor';
+    keys.textContent = 'W/S run·back  A/D turn  Shift walk (A/D = sidestep, stops at edges)\nSpace jump (hold dir)  E / LMB = Action: grab · climb · shimmy  X roll  C crouch/crawl\nV camera-relative mode · mouse look · wheel zoom · TAB editor';
     document.body.appendChild(keys);
   }
 
@@ -702,8 +706,6 @@ export class App {
     this.render();
   };
 
-  private static readonly STEP = 1 / 60;
-
   private update(): void {
     if (!this.lara) return;
     const now = performance.now();
@@ -711,12 +713,10 @@ export class App {
     this.lastT = now;
     const mouse = this.inputHandler.consumeMouse();
 
-    // fixed-step simulation (60 Hz) with render interpolation
-    this.acc += frameDt;
-    let n = 0;
-    while (this.acc >= App.STEP && n++ < 8) { this.stepSim(App.STEP); this.acc -= App.STEP; }
-    if (n >= 8) this.acc = 0;
-    this.lara.renderFrame(this.acc / App.STEP);
+    // one variable step: the controller runs its own fixed 30 Hz ticks and interpolates the model
+    // between them, so what the camera follows is the SAME interpolated position the model is drawn at
+    this.stepSim(frameDt);
+    this.lara.renderFrame();
 
     // Lara: solved light at her position (same maths as the vertex solve, no three.js light)
     const p = this.lara.pos;
@@ -731,12 +731,37 @@ export class App {
     const cam = this.camera.getCamera();
     if (this.editorMode) this.editorCam.update(frameDt);
     else this.chase.update(cam, this.lara, this.world, mouse, frameDt, this.inputHandler.mode === 'tank');
+    this.updateLaraLook(cam);
     this.editor.frameUpdate();
     this.triggerEditor.frameUpdate();
     this.updateHud(frameDt);
   }
 
+  /** dominant light direction (view space) + the retro texture quantisation, both live from tuning */
+  private updateLaraLook(cam: THREE.PerspectiveCamera): void {
+    const p = this.wadRig.root.position;
+    const dir = new THREE.Vector3(0, 0, 0), tmp = new THREE.Vector3();
+    for (const l of this.lights) {
+      tmp.set(l.pos[0] - p.x, l.pos[1] - (p.y + 0.9), l.pos[2] - p.z);
+      const d = tmp.length(); if (d < 1e-3 || d > l.range * 1.5) continue;
+      const w = (l.intensity * l.mul) / (1 + d * d * 0.04);
+      dir.addScaledVector(tmp.normalize(), w);
+    }
+    if (dir.lengthSq() < 1e-6) dir.set(0.25, 1, 0.35);
+    dir.normalize();
+    cam.updateMatrixWorld();
+    dir.transformDirection(cam.matrixWorldInverse);
+    for (const m of this.wadRig.materials) {
+      (m.uniforms.lightDirView.value as THREE.Vector3).copy(dir);
+      m.uniforms.shadeAmount.value = T.laraShade;
+      m.uniforms.textureResolution.value.set(Math.max(8, Math.round(this.wadRig.atlasW * T.laraTexScale)), Math.max(8, Math.round(this.wadRig.atlasH * T.laraTexScale)));
+    }
+  }
+
+  private fpsAcc = 0; private fpsN = 0; private fps = 0;
   private updateHud(dt: number): void {
+    this.fpsAcc += dt; this.fpsN++;
+    if (this.fpsAcc >= 0.5) { this.fps = Math.round(this.fpsN / this.fpsAcc); this.fpsAcc = 0; this.fpsN = 0; if (this.fpsEl) this.fpsEl.textContent = `${this.fps} FPS`; }
     const hp = this.hudEl.querySelector('.bar i') as HTMLElement;
     hp.style.width = `${Math.max(0, this.lara.health)}%`;
     this.hudEl.style.display = this.flags.hud ? 'block' : 'none';
