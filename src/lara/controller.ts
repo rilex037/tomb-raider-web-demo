@@ -57,6 +57,22 @@ interface CInfo {
 }
 interface Ledge { topY: number; wx: number; wz: number; nx: number; nz: number; headroom: number; dist: number; ny: number; endOk: boolean; }
 
+const SNAP_SKIP = new Set(['hooks', 'rig', 'wad', 'world', 'buf', 'input', 'trace']);
+function ser(v: unknown): unknown {
+  if (v instanceof THREE.Vector3) return { $v3: [v.x, v.y, v.z] };
+  if (Array.isArray(v)) return v.map(ser);
+  if (v && typeof v === 'object') { const o: Record<string, unknown> = {}; for (const k of Object.keys(v)) o[k] = ser((v as Record<string, unknown>)[k]); return o; }
+  return v;
+}
+function de(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(de);
+  if (v && typeof v === 'object') {
+    if ('$v3' in v) { const a = (v as { $v3: number[] }).$v3; return new THREE.Vector3(a[0], a[1], a[2]); }
+    const o: Record<string, unknown> = {}; for (const k of Object.keys(v)) o[k] = de((v as Record<string, unknown>)[k]); return o;
+  }
+  return v;
+}
+
 export class LaraController {
   readonly hooks: Hooks;
   readonly rig: WadRig;
@@ -71,6 +87,8 @@ export class LaraController {
   lastLand: { fall: number; damage: number } | null = null;
   readonly vis = new THREE.Vector3();
   camHint = { yaw: 0, pitch: 0, dist: 1, look: 0 };
+  /** debug sink (recorder): ledge probes and grab / climb decisions with the reason for every refusal */
+  trace: ((e: Record<string, unknown>) => void) | null = null;
 
   // ---- the engine's item state ----
   anim: number = A.STAND_NORMAL;
@@ -105,6 +123,23 @@ export class LaraController {
   get hanging(): boolean { const s = this.stateId; return s === ST.HANG || s === ST.HANG_L || s === ST.HANG_R || s === ST.GRABBING; }
   get vy(): number { return -this.vSpeed * 30 * S; }                          // m/s, + = up
   get speedMs(): number { return this.hSpeed * 30 * S; }
+
+  /** full simulation state as plain JSON (for the recorder); everything the next tick depends on */
+  snapshot(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(this)) { if (SNAP_SKIP.has(k)) continue; out[k] = ser((this as unknown as Record<string, unknown>)[k]); }
+    return out;
+  }
+  restore(snap: Record<string, unknown>): void {
+    const me = this as unknown as Record<string, unknown>;
+    for (const k of Object.keys(snap)) {
+      if (SNAP_SKIP.has(k)) continue;
+      const cur = me[k], v = snap[k];
+      if (cur instanceof THREE.Vector3 && v && typeof v === 'object' && '$v3' in v) { const a = (v as { $v3: number[] }).$v3; cur.set(a[0], a[1], a[2]); }
+      else me[k] = de(v);
+    }
+    this.snapRender();
+  }
 
   warp(p: THREE.Vector3, yaw?: number): void {
     this.pos.copy(p); if (yaw !== undefined) this.yaw = yaw;
@@ -380,24 +415,30 @@ export class LaraController {
       const r = w.ray(at.x, at.y + h, at.z, fx, 0, fz, reach);
       if (r && Math.abs(r.ny) < 0.8 && (!wall || r.t < wall.t)) wall = r;
     }
-    if (!wall) return null;
+    const tr = this.trace;
+    const head = tr ? { at: [at.x, at.y, at.z], heading, heights, reach, topMin, topMax } : null;
+    if (!wall) { tr?.({ t: 'ledge', why: 'no-wall', ...head }); return null; }
     const nl = Math.hypot(wall.nx, wall.nz) || 1, nx = wall.nx / nl, nz = wall.nz / nl;
-    if (-(nx * fx + nz * fz) < Math.cos(40 * D2R)) return null;
+    if (-(nx * fx + nz * fz) < Math.cos(40 * D2R)) { tr?.({ t: 'ledge', why: 'wall-angle', wall: [wall.x, wall.y, wall.z], n: [wall.nx, wall.ny, wall.nz], ...head }); return null; }
     // ledge top: sample across the wall (centre first) so a hole / window right in front doesn't veto the climb
     const tx = -nz, tz = nx, okCos = Math.cos(T.walkSlopeDeg * D2R) - 0.06;
     let top: { y: number; ny: number } | null = null, topSide: { y: number; ny: number } | null = null;
+    const probes: unknown[] = [];
     for (const off of [0, 0.25, -0.25, 0.5, -0.5]) {
       const t = w.floor(wall.x - nx * 0.12 + tx * off, wall.z - nz * 0.12 + tz * off, topMax, topMin);
+      if (tr) probes.push({ off, y: t ? t.y : null, ny: t ? t.ny : null });
       if (!t || t.ny < okCos || t.y < wall.y - 0.02) continue;
       if (off === 0) { top = t; break; }
       if (!topSide || t.y > topSide.y) topSide = t;
     }
     top = top ?? topSide;
-    if (!top) return null;
+    if (!top) { tr?.({ t: 'ledge', why: 'no-top', wall: [wall.x, wall.y, wall.z], n: [nx, nz], probes, ...head }); return null; }
     const c = w.ceiling(wall.x - nx * 0.3, wall.z - nz * 0.3, top.y + 0.02, top.y + 6);
     const ex = wall.x - nx * 0.5, ez = wall.z - nz * 0.5;
     const eh = w.floor(ex, ez, top.y + 0.25, top.y - 0.25);
-    return { topY: top.y, wx: wall.x, wz: wall.z, nx, nz, headroom: c ? c.y - top.y : 99, dist: wall.t, ny: top.ny, endOk: !!eh && eh.ny >= 0.8 };
+    const res = { topY: top.y, wx: wall.x, wz: wall.z, nx, nz, headroom: c ? c.y - top.y : 99, dist: wall.t, ny: top.ny, endOk: !!eh && eh.ny >= 0.8 };
+    tr?.({ t: 'ledge', why: 'found', wall: [wall.x, wall.y, wall.z], probes, ledge: res, ...head });
+    return res;
   }
 
   private checkGrabInput(): boolean { return !this.inp().action || this.mods.noGrab; }   // true = NOT grabbing (OpenLara c_checkGrab)
@@ -407,20 +448,20 @@ export class LaraController {
     if (this.mods.noClimb || this.checkGrabInput()) return false;
     const y = this.pos.y;
     const L = this.findLedge(this.yaw, [0.6, 1.0, 1.5, 2.2, 2.9, 3.4], 0.2 + 0.45, y + 384 * S, y + 1.95 * 2);
-    if (!L) return false;
+    if (!L) return this.no('climb', 'no-ledge');
     const rel = -(L.topY - y) * U;                   // TR floor delta, negative
-    if (Math.abs(wrapPi(Math.atan2(-L.nx, -L.nz) - this.yaw)) > 30 * D2R) return false;
+    if (Math.abs(wrapPi(Math.atan2(-L.nx, -L.nz) - this.yaw)) > 30 * D2R) return this.no('climb', 'facing-off', { diffDeg: wrapPi(Math.atan2(-L.nx, -L.nz) - this.yaw) / D2R });
     const align = () => { this.yaw = Math.atan2(-L.nx, -L.nz); this.moveAngle = this.yaw; this.pos.x = L.wx + L.nx * 100 * S; this.pos.z = L.wz + L.nz * 100 * S; };
     const low = L.headroom < T.standHeight;                       // not enough room to end standing
     const lowOk = !low || (T.lowCeilingClimb && L.headroom >= T.crouchClearance);   // …but enough to end crouched
     if (rel >= -640 && rel <= -384) {
-      if (!lowOk || !L.endOk) return false;
+      if (!lowOk || !L.endOk) return this.no('climb', 'CLIMB_2 blocked', { lowOk, endOk: L.endOk, headroom: L.headroom, rel });
       if (low) this.crouchWanted = true;                          // she comes out of the climb straight into a crouch
       this.animSet(A.CLIMB_2, true); this.pos.y -= (512 + rel) * -1 * S * -1; this.pos.y += (512 + rel) * -S;
       align(); this.hooks.emit('climb', { kind: 'CLIMB_2', rise: L.topY - y, ledgeY: L.topY }); return true;
     }
     if (rel >= -896 && rel < -640) {
-      if (!lowOk || !L.endOk) return false;
+      if (!lowOk || !L.endOk) return this.no('climb', 'CLIMB_3 blocked', { lowOk, endOk: L.endOk, headroom: L.headroom, rel });
       if (low) this.crouchWanted = true;
       this.animSet(A.CLIMB_3, true); this.pos.y += (768 + rel) * -S;
       align(); this.hooks.emit('climb', { kind: 'CLIMB_3', rise: L.topY - y, ledgeY: L.topY }); return true;
@@ -431,6 +472,12 @@ export class LaraController {
       align(); this.animProcess();
       this.hooks.emit('climb', { kind: 'JUMP_UP', rise: L.topY - y, ledgeY: L.topY }); return true;
     }
+    return this.no('climb', 'rise-out-of-range', { rel, topY: L.topY, y });
+  }
+
+  /** records why a grab / climb was refused (only when a recorder is attached) and returns false */
+  private no(what: string, why: string, extra: Record<string, unknown> = {}): false {
+    this.trace?.({ t: what, why, ...extra });
     return false;
   }
 
@@ -442,11 +489,12 @@ export class LaraController {
     const lo = handsNow - span, hi = handsNow + span;
     const heading = this.stateId === ST.REACH || this.stateId === ST.JUMP_UP ? this.yaw : this.moveAngle;
     const L = this.findLedge(heading, [heightUnits * S - 0.3], 0.2 + 0.6 + Math.abs(this.hSpeed) * S, lo, hi);
-    if (!L || L.headroom < T.hangClearance) return false;
-    if (this.stateId === ST.REACH && this.ci.m.floor < 200) return false;
+    if (!L) return this.no('hang', 'no-ledge', { lo, hi });
+    if (L.headroom < T.hangClearance) return this.no('hang', 'headroom', { headroom: L.headroom });
+    if (this.stateId === ST.REACH && this.ci.m.floor < 200) return this.no('hang', 'floor-too-close', { floor: this.ci.m.floor });
     // crossing test on the hand height (h = ledge - hands in TR terms)
     const h = (handsNow - L.topY) * U, v = h + this.vSpeed;
-    if ((h < 0 && v < 0) || (h > 0 && v > 0)) return false;
+    if ((h < 0 && v < 0) || (h > 0 && v > 0)) return this.no('hang', 'not-crossed', { h, v, topY: L.topY, handsNow });
     const was = this.stateId;
     this.yaw = Math.atan2(-L.nx, -L.nz); this.moveAngle = this.yaw;
     this.animSet(A.HANG, true, was === ST.REACH ? 0 : 12);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BinR } from './bin';
 import { readZip } from './zip';
 import type { LightDef } from './lightsolve';
+import { applyAtmo, defaultSky, type SkyDef } from './sky';
 
 // Opens a 3dcraft project zip (scene.bin + poly/N.bin + mats/…) and pulls out what the level
 // runtime needs: block meshes with their transforms, the material albedos (diffuse textures)
@@ -33,6 +34,7 @@ export interface ProjectData {
   lights: LightDef[];
   materialData: Map<string, { ext: string; data: Uint8Array }>;  // material name -> albedo bytes
   materialNames: string[];
+  sky: SkyDef;                                                   // global sun switch / time / exposure / fog + the sky preset
 }
 
 let lightSeq = 0;
@@ -49,10 +51,14 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
   r.str(); // version it was made with
 
   // globals: 10 bools, 12 f32, shadowQ + units + tool, bg colour, camera pos+target, shot, env name
-  for (let i = 0; i < 10; i++) r.bool();
-  for (let i = 0; i < 12; i++) r.f32();
+  const sky = defaultSky();
+  const gb: boolean[] = []; for (let i = 0; i < 10; i++) gb.push(r.bool());
+  const gf: number[] = []; for (let i = 0; i < 12; i++) gf.push(r.f32());
+  sky.sunOn = gb[9];                                   // Wire Grid Shadow Snap Tess _ VolFog FxAa FxAo SunOn
+  sky.exposure = gf[3]; sky.sunTime = gf[6];           // ShadowDist Ambient Env Exposure VolDensity Glow SunTime …
+  { const amt = Math.min(1, Math.max(0, gf[4])); sky.haze = gb[6] && amt > 0.015 ? amt : 0; }
   r.u8(); r.u8(); r.u8();
-  r.raw(3);            // bg colour
+  { const c = r.raw(3); sky.bg = [c[0] / 255, c[1] / 255, c[2] / 255]; }   // bg colour
   r.raw(3 * 4 * 2);    // camera pos + target
   if (r.bool()) r.raw((2 * 3 + 3) * 4);  // shot camera
   r.str();              // env name
@@ -136,6 +142,12 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
     }
   }
 
+  // optional trailer written by newer 3dcraft builds: "ATM1", ocean switch, sky & water preset text. Not used here.
+  if (!r.end) {
+    const tag = r.str();
+    if (tag === 'ATM1') { r.bool(); applyAtmo(sky, r.str()); }
+    else throw new Error(`scene.bin has unknown trailing data "${tag}" — format mismatch`);
+  }
   if (!r.end) throw new Error('scene.bin has trailing data — format mismatch');
-  return { polys, models, lights, materialData, materialNames };
+  return { polys, models, lights, materialData, materialNames, sky };
 }

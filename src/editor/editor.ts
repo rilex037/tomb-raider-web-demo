@@ -7,7 +7,7 @@ import { spotDir } from '@/level/lightsolve';
 // Lights are never three.js lights — they are entries in the rig the solve reads; select one
 // (list row or bulb), then move it with the translate manipulator (a port of 3dcraft's
 // Gizmo.cs: constant-screen-size axis arrows + plane handles, ray-picked, snapped drags).
-// Every gizmo (bulbs, ranges, cones, manipulator) lives in editor mode only.
+// Every gizmo (bulbs, spot cones, manipulator) lives in editor mode only.
 
 export interface LightEditorHost {
   scene: THREE.Scene;
@@ -18,8 +18,8 @@ export interface LightEditorHost {
   setAmbient(v: number): void;
   getSpawnPoint(): THREE.Vector3;      // surface in the middle of the view — where a new light lands
   onChanged(): void;                   // something changed -> live re-solve
-  onSave(): void;
   onLoadFiles(files: File[]): void;
+  onLoadState(file: File): void;     // a lara-rec recording: a ghost Lara replays it
   status(msg: string): void;
 }
 
@@ -50,7 +50,7 @@ const css = `
 #lr-panel .tabs{display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap}
 #lr-panel select,#lr-panel input[type=text]{background:#241e14;border:1px solid #4a3f28;color:#e6dcc2;border-radius:3px;padding:1px 4px;font:inherit;max-width:150px}
 #lr-panel .hint{color:#8d7f63;margin-top:10px;font-size:11px}
-#lr-panel footer{margin-top:10px;display:flex;gap:6px}
+#lr-panel footer{margin-top:10px;display:flex;flex-direction:column;gap:6px}
 #lr-status{position:fixed;left:10px;bottom:10px;z-index:20;color:#d8cdb4;text-shadow:0 1px 2px #000;
   font:12px Consolas,Menlo,monospace;pointer-events:none;opacity:.9}
 `;
@@ -209,7 +209,7 @@ export class TranslateGizmo {
   }
 }
 
-interface Gizmo { group: THREE.Group; bulb: THREE.Mesh; range: THREE.LineSegments; cone: THREE.LineSegments | null; }
+interface Gizmo { group: THREE.Group; bulb: THREE.Mesh; cone: THREE.LineSegments | null; }
 
 export class LightEditor {
   private h: LightEditorHost;
@@ -224,6 +224,7 @@ export class LightEditor {
   pickingEnabled = true;
   private statusEl: HTMLDivElement;
   private fileInput: HTMLInputElement;
+  private stateInput!: HTMLInputElement;
   private gizmos = new Map<string, Gizmo>();
   private manip!: TranslateGizmo;          // 3dcraft-style translate manipulator (selected light)
   private selected: string | null = null;
@@ -291,13 +292,15 @@ export class LightEditor {
     this.lightsPane.append(this.propsEl);
 
     const footer = el('footer');
-    const sv = el('button', '', 'save level');
     const ld = el('button', '', 'load');
-    sv.addEventListener('click', () => this.h.onSave());
     ld.addEventListener('click', () => this.fileInput.click());
-    footer.append(sv, ld);
-    this.panel.append(footer, el('div', 'hint',
-      'TAB play/edit · click: select · drag handle: move (SHIFT snap) · RMB+WASD/QE fly · MMB pan · Alt+LMB orbit · wheel dolly · F frame · DEL remove'));
+    const ls = el('button', '', 'load state');
+    this.stateInput = el('input'); this.stateInput.type = 'file'; this.stateInput.accept = '.json'; this.stateInput.style.display = 'none';
+    this.stateInput.addEventListener('change', () => { const f = this.stateInput.files?.[0]; this.stateInput.value = ''; if (f) this.h.onLoadState(f); });
+    document.body.appendChild(this.stateInput);
+    ls.addEventListener('click', () => this.stateInput.click());
+    footer.append(ld, ls);
+    this.panel.append(footer);
 
     this.renderList();
     this.renderProps();
@@ -406,7 +409,7 @@ export class LightEditor {
     const inp = el('input') as HTMLInputElement; inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
     inp.value = String(value);
     const val = el('span', 'val', (+value).toFixed(step < 0.1 ? 2 : 0));
-    inp.addEventListener('input', () => { set(+inp.value); val.textContent = (+inp.value).toFixed(step < 0.1 ? 2 : 0); this.h.onChanged(); });
+    inp.addEventListener('input', () => { set(+inp.value); val.textContent = (+inp.value).toFixed(step < 0.1 ? 2 : 0); this.h.onChanged(); this.syncGizmos(); });
     row.append(inp, val);
     return row;
   }
@@ -419,7 +422,7 @@ export class LightEditor {
     for (let i = 0; i < 3; i++) {
       const inp = el('input') as HTMLInputElement; inp.type = 'number'; inp.step = '0.1';
       inp.value = l ? l.pos[i].toFixed(1) : '';
-      inp.addEventListener('input', () => { const v = +inp.value; if (Number.isFinite(v) && l) { l.pos[i] = v; this.h.onChanged(); } });
+      inp.addEventListener('input', () => { const v = +inp.value; if (Number.isFinite(v) && l) { l.pos[i] = v; this.h.onChanged(); this.syncGizmos(); } });
       inputs.push(inp);
     }
     (this as unknown as { posInputs: HTMLInputElement[] }).posInputs = inputs;
@@ -490,13 +493,9 @@ export class LightEditor {
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), bulbMat);
     bulb.userData.lightId = l.id;
     group.add(bulb);
-    const rangeGeo = new THREE.WireframeGeometry(new THREE.SphereGeometry(1, 10, 6));
-    const range = new THREE.LineSegments(rangeGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }));
-    range.visible = false;   // editor mode only
-    group.add(range);
-    group.visible = this.mode;   // the whole light gizmo (bulb + range + cone) is editor-only
+    group.visible = this.mode;   // the whole light gizmo (bulb + cone) is editor-only
     this.h.scene.add(group);
-    const g: Gizmo = { group, bulb, range, cone: null };
+    const g: Gizmo = { group, bulb, cone: null };
     this.gizmos.set(l.id, g);
     this.updateGizmo(l, g);
     return g;
@@ -506,15 +505,10 @@ export class LightEditor {
     const m = Math.max(1, l.mul);
     const r = Math.min(1, l.hue[0] * m), gr = Math.min(1, l.hue[1] * m), b = Math.min(1, l.hue[2] * m);
     g.group.position.set(l.pos[0], l.pos[1], l.pos[2]);
-    g.group.visible = this.mode;   // bulbs, ranges and cones live in editor mode only
+    g.group.visible = this.mode;   // bulbs and cones live in editor mode only
     (g.bulb.material as THREE.MeshBasicMaterial).color.setRGB(r, gr, b);
     const sel = l.id === this.selected;
     g.bulb.scale.setScalar(sel ? 1.5 : 1);
-    g.range.scale.setScalar(l.range);
-    const rm = g.range.material as THREE.LineBasicMaterial;
-    rm.color.setRGB(r, gr, b);
-    rm.opacity = sel ? 0.8 : 0.35;
-    g.range.visible = this.mode;
 
     // spot cone: circle at range along the direction + axis line
     if (l.type === 'spot') {
@@ -554,7 +548,6 @@ export class LightEditor {
     if (!g) return;
     this.h.scene.remove(g.group);
     g.bulb.geometry.dispose(); (g.bulb.material as THREE.Material).dispose();
-    g.range.geometry.dispose(); (g.range.material as THREE.Material).dispose();
     this.gizmos.delete(id);
   }
 

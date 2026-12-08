@@ -5,7 +5,7 @@ The Tomb Raider web demo, reduced to its core and wired to [3dcraft](https://git
 - **World units are metres**: Lara is 1.6 m tall, the default level is a sealed 10×10 m room (20×20 blocks at 0.5 m, 3 m tall) with a warm ceiling light.
 - **No three.js lights anywhere.** Lights are a rig of custom entries, solved into per-vertex colours the way classic TR did it: linear gradient falloff, values start at the level ambient and sum, polygon interiors just Gouraud-interpolate. Solves run live — move a light and the gradients follow every frame.
 - **Same retro shaders as the demo**: dithered texture sampling, triplanar world projection (3dcraft's `uv_x/y/z`), material albedos as diffuse. Texture tiling uses 3dcraft's `UvTile` record param (0.3 in the default room = 0.3 repeats per 0.5 m block); the dither grid is world-anchored at 16 cells/m, like the demo's 128-cell UV quantization over its 40-unit floor — never per texture repeat, which collapses into giant flat patches. No PBR, no realtime lighting, unlimited light count. Rendering runs at native `devicePixelRatio`: the retro look comes from the dither, not a blurred canvas.
-- **TAB** toggles the light-rig editor (HTML overlay). The game keeps running in realtime while you edit. Every gizmo (bulbs, range/cone wireframes, the manipulator) is editor-mode only. In the editor the camera becomes a free orbit around Lara (right-drag).
+- **TAB** toggles the light-rig editor (HTML overlay). The game keeps running in realtime while you edit. Every gizmo (bulbs, spot cone wireframes, the manipulator) is editor-mode only. In the editor the camera becomes a free orbit around Lara (right-drag).
 
 ## Run
 
@@ -35,8 +35,13 @@ npm run dev        # http://localhost:4200
 - **+ point / + spot** — new light lands on the surface in the middle of the view.
 - Properties: position, intensity, range, colour + HDR multiplier, cone/penumbra/yaw/pitch (spots), **occluded** (per-light: occlusion via voxel DDA through the block grid — classic TR had no shadows, so it's off by default).
 - **ambient** — the level's base vertex value (TR room ambient).
-- **save level** — writes `level.bin` + `level.json` (file picker where supported, download otherwise).
 - **load** — a 3dcraft project `.zip`, **or** `level.bin` + `level.json` together.
+
+## Debug recording
+
+- **R** starts / stops a recording (red `REC` line at the top). Stopping downloads `lara-rec-<time>.json`.
+- **load state** (editor panel, below *load*) or `?load=<level>&replay=<url>` replays a recording: a ghost Lara repeats the whole run while you keep playing your own, and disappears when it ends. The toast then says whether the replay matched the recording or where it diverged.
+- The file holds the full start state, then per rendered frame the delta time + pressed keys + the resulting state, every hook event, external calls (warp / teleport / impulse / kill) and a trace of every grab / climb / hang decision with the reason for each refusal (`trace[].why`, ledge probes, floor samples). The format is explained in the file's own `how` field, so it can be handed straight to an agent.
 
 ## Testing
 

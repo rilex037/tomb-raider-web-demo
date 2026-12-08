@@ -20,6 +20,8 @@ import { TriggerSystem, type TriggerDef } from '@/triggers/triggers';
 import { TriggerEditor } from '@/triggers/triggerEditor';
 import { loadProject, ProjectModel } from '@/level/project';
 import { LightEditor } from '@/editor/editor';
+import { Sky, type SkyDef } from '@/level/sky';
+import { Recorder, Replay, type RecFile } from '@/debug/recorder';
 
 import laraVertexShader from './shaders/lara.vert.glsl?raw';
 import laraFragmentShader from './shaders/lara.frag.glsl?raw';
@@ -32,9 +34,8 @@ import laraFragmentShader from './shaders/lara.frag.glsl?raw';
 //     solve at her position
 //   * TAB toggles the light-rig editor (HTML overlay); the game keeps running in realtime and
 //     every light change re-runs the solve live
-//   * SAVE writes level.bin (the poly record, byte-identical to 3dcraft's) + level.json (light
-//     rig + reserved events/triggers); LOAD also opens 3dcraft project zips (albedo as diffuse,
-//     triplanar, same shader)
+//   * LOAD opens 3dcraft project zips (albedo as diffuse, triplanar, same shader) or a
+//     level.bin + level.json pair
 export class App {
   private inputHandler: InputHandler;
   private modelLoader = new ModelLoader();
@@ -64,6 +65,17 @@ export class App {
   private fpsEl: HTMLDivElement | null = null;
   private levelKey = 'default';
   private fade = 0;
+
+  private sky = new Sky();
+
+  // ---- debug recording / ghost replay (R, load state) ----
+  private rec = new Recorder();
+  private replay: Replay | null = null;
+  private ghost: LaraController | null = null;
+  private ghostRig: WadRig | null = null;
+  private laraAtlas!: THREE.Texture;
+  private recUnhook: (() => void) | null = null;
+  private recEl!: HTMLDivElement;
 
   private levelModel = new PolyModel();
   private xf: LevelTransform = { origin: new THREE.Vector3(0, 0, 0), blockSize: 0.5 };
@@ -96,6 +108,7 @@ export class App {
   }
 
   private async init(): Promise<void> {
+    this.sceneManager.addObject(this.sky.mesh);
     this.defaultTexture = await this.loadTexture('resources/wall.jpg');
     this.buildDefaultRoom();
     this.rebuildLevelMesh();
@@ -105,6 +118,7 @@ export class App {
     this.wad = await WadData.load();
     const atlas = await this.loadTexture('/models/lara_wad/lara_tex.png');
     atlas.flipY = false; atlas.magFilter = THREE.NearestFilter; atlas.minFilter = THREE.NearestFilter; atlas.generateMipmaps = false; atlas.needsUpdate = true;
+    this.laraAtlas = atlas;
     this.wadRig = new WadRig(this.wad, atlas, (t) => this.createLaraShaderMaterial(t));
     this.laraMaterials = this.wadRig.materials;
     this.sceneManager.addObject(this.wadRig.root);
@@ -134,8 +148,8 @@ export class App {
       setAmbient: (v) => { this.ambient = v; },
       getSpawnPoint: () => this.spawnPoint(),
       onChanged: () => this.resolveLights(),
-      onSave: () => { void this.saveLevel(); },
       onLoadFiles: (files) => { void this.loadFiles(files); },
+      onLoadState: (file) => { void this.loadState(file); },
       status: (m) => this.editor.setStatus(m),
     });
     this.triggerEditor = new TriggerEditor({
@@ -167,7 +181,13 @@ export class App {
     const q = new URLSearchParams(location.search);
     if (q.has('course')) { this.loadCourse(); return; }
     const spec = q.get('load');
-    if (!spec) return;
+    const replayUrl = q.get('replay');   // ?replay=<url of a lara-rec .json> — starts the ghost once the level is loaded
+    const startReplayFromUrl = async (): Promise<void> => {
+      if (!replayUrl) return;
+      try { const res = await fetch(replayUrl); if (!res.ok) throw new Error(`HTTP ${res.status}`); await this.loadState(new File([await res.blob()], 'rec.json')); }
+      catch (err) { this.editor.setStatus(`?replay= failed: ${(err as Error).message}`); }
+    };
+    if (!spec) { await startReplayFromUrl(); return; }
     const files: File[] = [];
     for (const part of spec.split(',')) {
       try {
@@ -180,6 +200,7 @@ export class App {
       }
     }
     if (files.length) await this.loadFiles(files);
+    await startReplayFromUrl();
   }
 
   private async loadTexture(url: string): Promise<THREE.Texture> {
@@ -400,46 +421,7 @@ export class App {
     });
   }
 
-  // ---------- save / load ----------
-  private async saveLevel(): Promise<void> {
-    const record = this.levelModel.toRecord();
-    const sidecar = JSON.stringify({
-      format: 'lara-level',
-      version: 1,
-      blockScale: this.xf.blockSize,
-      origin: [this.xf.origin.x, this.xf.origin.y, this.xf.origin.z],
-      ambient: this.ambient,
-      laraSpawn: [this.laraSpawn.x, this.laraSpawn.y, this.laraSpawn.z],
-      tuning: T,
-      lights: this.lights,
-      events: this.triggers.defs,   // trigger volumes (see src/triggers/triggers.ts)
-    }, null, 2);
-    await this.saveFile('level.bin', record);
-    await this.saveFile('level.json', new TextEncoder().encode(sidecar));
-    this.editor.setStatus('saved level.bin + level.json');
-  }
-
-  private async saveFile(name: string, data: Uint8Array): Promise<void> {
-    try {
-      if ('showSaveFilePicker' in window) {
-        const handle = await (window as unknown as { showSaveFilePicker(o: object): Promise<{ createWritable(): Promise<{ write(d: Uint8Array): Promise<void>; close(): Promise<void> }> }> })
-          .showSaveFilePicker({ suggestedName: name });
-        const ws = await handle.createWritable();
-        await ws.write(data);
-        await ws.close();
-        return;
-      }
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return;   // user cancelled
-      // fall through to download
-    }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data as unknown as BlobPart]));
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  }
-
+  // ---------- load ----------
   private async loadFiles(files: File[]): Promise<void> {
     try {
       const zip = files.find((f) => /\.zip$/i.test(f.name));
@@ -451,6 +433,7 @@ export class App {
       let spawn: [number, number, number] | null = null;
       const materials = new Map<string, THREE.Texture>();
       let models: ProjectModel[] = [];
+      let skyDef: SkyDef | null = null;
       let sc: Record<string, unknown> | null = null;
       if (json) { try { sc = JSON.parse(await json.text()) as Record<string, unknown>; } catch { sc = null; } }
 
@@ -463,6 +446,7 @@ export class App {
         xf = { origin: p.pos.clone(), blockSize: p.scale };
         lights = pd.lights;
         models = pd.models;
+        skyDef = pd.sky;
         for (const [name, m] of pd.materialData) materials.set(name, await textureFromBytes(m.data, m.ext));
         // a level.json next to the zip (saved from this editor) adds lights / spawn / triggers to the project
         if (sc) {
@@ -480,6 +464,7 @@ export class App {
         xf = { origin: new THREE.Vector3(origin[0], origin[1], origin[2]), blockSize: (sc!.blockScale as number | undefined) ?? 0.5 };
         lights = (sc!.lights as LightDef[] | undefined) ?? [];
         ambient = (sc!.ambient as number | undefined) ?? null;
+        if (sc!.sky && typeof sc!.sky === 'object') skyDef = sc!.sky as SkyDef;
         const sp = (sc!.laraSpawn as number[] | undefined) ?? null;   // saved spawn, if the sidecar has one
         if (sp && sp.length === 3) spawn = [sp[0], sp[1], sp[2]];
         this.editor.setStatus(`loaded ${bin.name} + ${json.name}`);
@@ -491,6 +476,7 @@ export class App {
       this.levelKey = (zip ?? bin)!.name + ':' + (zip ?? bin)!.size;
       this.levelModel = model;
       this.xf = xf;
+      this.sky.setDef(skyDef, this.sceneManager.getScene());
       this.materials = materials;
       if (lights) this.lights = lights;
       if (ambient !== null) this.ambient = ambient;
@@ -517,6 +503,7 @@ export class App {
     this.materials = new Map();
     this.lights = c.lights; this.ambient = 0.3;
     this.clearProps();
+    this.sky.setDef(null, this.sceneManager.getScene());
     this.editor.syncLights();
     this.rebuildLevelMesh();
     this.rebuildWorld();
@@ -580,6 +567,7 @@ export class App {
 #toast{position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:12;font:15px Consolas,Menlo,monospace;color:#f3e7c4;background:rgba(16,13,9,.8);
   border:1px solid #7a6432;padding:6px 14px;border-radius:4px;pointer-events:none;opacity:0;transition:opacity .25s}
 #fps{position:fixed;right:12px;top:10px;z-index:13;font:12px Consolas,Menlo,monospace;color:#d9cfa6;background:rgba(16,13,9,.55);padding:2px 7px;border-radius:3px;pointer-events:none}
+#rec{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:13;font:12px Consolas,Menlo,monospace;color:#f3e7c4;background:rgba(16,13,9,.65);padding:2px 9px;border-radius:3px;pointer-events:none;display:none;white-space:pre}
 #fade{position:fixed;inset:0;background:#000;z-index:11;pointer-events:none;opacity:0}
 #keys{position:fixed;left:12px;bottom:34px;z-index:10;font:11px/1.5 Consolas,Menlo,monospace;color:#bfb08a;text-shadow:0 1px 2px #000;pointer-events:none;white-space:pre;opacity:.8}`;
     document.head.appendChild(css);
@@ -588,6 +576,7 @@ export class App {
     document.body.appendChild(this.hudEl);
     this.toastEl = document.createElement('div'); this.toastEl.id = 'toast'; document.body.appendChild(this.toastEl);
     this.fpsEl = document.createElement('div'); this.fpsEl.id = 'fps'; document.body.appendChild(this.fpsEl);
+    this.recEl = document.createElement('div'); this.recEl.id = 'rec'; document.body.appendChild(this.recEl);
     const fade = document.createElement('div'); fade.id = 'fade'; document.body.appendChild(fade);
     const keys = document.createElement('div'); keys.id = 'keys';
     keys.textContent = 'W/S run·back  A/D turn  Shift walk (A/D = sidestep, stops at edges)\nSpace jump (hold dir)  E / LMB = Action: grab · climb · shimmy  X roll  C crouch/crawl\nV camera-relative mode · mouse look · wheel zoom · TAB editor';
@@ -614,6 +603,7 @@ export class App {
     }
     if (event.code === 'F1' && !typing) { event.preventDefault(); this.flags.hud = !this.flags.hud; }
     if (event.code === 'KeyR' && !typing && !this.editorMode && event.shiftKey) this.respawn();
+    if (event.code === 'KeyR' && !typing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) this.toggleRecord();
   };
 
   private toggleEditor(): void {
@@ -663,6 +653,7 @@ export class App {
     this.triggers.update(dt, inp, !this.editorMode);
     this.lara.tick(dt);
     if (this.flags.god) this.lara.health = T.maxHealth;
+    if (this.rec.active) this.rec.frame(dt, inp, this.lara.enabled, this.lara, this.chase.yaw);
   }
 
   // Subtle blob shadow: a round patch on the floor under Lara, black at 50% in the centre fading
@@ -717,6 +708,7 @@ export class App {
     // between them, so what the camera follows is the SAME interpolated position the model is drawn at
     this.stepSim(frameDt);
     this.lara.renderFrame();
+    if (this.replay) this.stepReplay(frameDt);
 
     // Lara: solved light at her position (same maths as the vertex solve, no three.js light)
     const p = this.lara.pos;
@@ -737,24 +729,105 @@ export class App {
     this.updateHud(frameDt);
   }
 
+  // ---------- debug recording / ghost replay ----------
+  private toggleRecord(): void {
+    if (!this.lara) return;
+    const L = this.lara;
+    const names = ['warp', 'teleport', 'impulse', 'kill'] as const;
+    const slot = L as unknown as Record<string, unknown>;
+    if (!this.rec.active) {
+      this.rec.begin({
+        levelKey: this.levelKey, blockScale: this.xf.blockSize, origin: [this.xf.origin.x, this.xf.origin.y, this.xf.origin.z],
+        god: this.flags.god, tuning: JSON.parse(JSON.stringify(T)), lights: this.lights, ambient: this.ambient, initial: L.snapshot(),
+      });
+      this.recUnhook = this.hooks.on('*', ((type: string, e: unknown) => this.rec.event(type, e)) as never);
+      for (const n of names) {
+        const orig = (L[n] as (...a: unknown[]) => unknown).bind(L);
+        slot[n] = (...a: unknown[]) => { this.rec.call(n, a); return orig(...a); };
+      }
+      L.trace = (e) => this.rec.traceEv(e);
+      this.flash('recording — R to stop', 1.2);
+      return;
+    }
+    this.recUnhook?.(); this.recUnhook = null;
+    for (const n of names) delete slot[n];
+    L.trace = null;
+    const file = this.rec.end();
+    const name = `lara-rec-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' }));
+    a.download = name; a.click(); URL.revokeObjectURL(a.href);
+    this.flash(`saved ${name} (${file.summary.frames} frames, ${file.summary.seconds.toFixed(1)} s)`, 2.5);
+  }
+
+  private async loadState(file: File): Promise<void> {
+    try {
+      const rec = JSON.parse(await file.text()) as RecFile;
+      if (rec.format !== 'lara-rec' || !Array.isArray(rec.frames)) throw new Error('not a lara recording');
+      this.startReplay(rec);
+    } catch (error) {
+      this.editor.setStatus('load state failed: ' + (error as Error).message);
+      console.error(error);
+    }
+  }
+
+  /** ghost Lara re-plays the recording next to the real one; removed when it ends */
+  private startReplay(rec: RecFile): void {
+    if (!this.ghost) {
+      this.ghostRig = new WadRig(this.wad, this.laraAtlas, (t) => this.createLaraShaderMaterial(t));
+      this.ghost = new LaraController(this.ghostRig, this.wad, new Hooks());
+    }
+    this.endReplay(false);
+    const g = this.ghost;
+    g.world = this.world;
+    g.restore(rec.initial);
+    this.sceneManager.addObject(this.ghostRig!.root);
+    this.replay = new Replay(rec);
+    const same = rec.level.key === this.levelKey;
+    const msg = `replaying ${rec.summary?.frames ?? rec.frames.length} frames` + (same ? '' : ` — recorded on "${rec.level.key}", this is "${this.levelKey}"`);
+    this.editor.setStatus(msg); this.flash(msg, 2.5);
+  }
+
+  private endReplay(report = true): void {
+    if (!this.replay) return;
+    if (report) this.flash(this.replay.report(), 4);
+    if (this.ghostRig) this.sceneManager.removeObject(this.ghostRig.root);
+    this.replay = null;
+  }
+
+  private stepReplay(dt: number): void {
+    const g = this.ghost!, r = this.replay!;
+    g.world = this.world;
+    r.step(dt, g);
+    g.renderFrame();
+    const p = g.pos;
+    const [lr, lg, lb] = lightAt(new THREE.Vector3(p.x, p.y + 0.8, p.z), this.lights, this.ambient,
+      this.levelModel ? { model: this.levelModel, xf: this.xf, half: 0.7 } : undefined);
+    for (const m of this.ghostRig!.materials) (m.uniforms.lightColor.value as THREE.Vector3).set(lr, lg, lb);
+    if (r.done) this.endReplay();
+  }
+
   /** dominant light direction (view space) + the retro texture quantisation, both live from tuning */
   private updateLaraLook(cam: THREE.PerspectiveCamera): void {
-    const p = this.wadRig.root.position;
-    const dir = new THREE.Vector3(0, 0, 0), tmp = new THREE.Vector3();
-    for (const l of this.lights) {
-      tmp.set(l.pos[0] - p.x, l.pos[1] - (p.y + 0.9), l.pos[2] - p.z);
-      const d = tmp.length(); if (d < 1e-3 || d > l.range * 1.5) continue;
-      const w = (l.intensity * l.mul) / (1 + d * d * 0.04);
-      dir.addScaledVector(tmp.normalize(), w);
-    }
-    if (dir.lengthSq() < 1e-6) dir.set(0.25, 1, 0.35);
-    dir.normalize();
     cam.updateMatrixWorld();
-    dir.transformDirection(cam.matrixWorldInverse);
-    for (const m of this.wadRig.materials) {
-      (m.uniforms.lightDirView.value as THREE.Vector3).copy(dir);
-      m.uniforms.shadeAmount.value = T.laraShade;
-      m.uniforms.textureResolution.value.set(Math.max(8, Math.round(this.wadRig.atlasW * T.laraTexScale)), Math.max(8, Math.round(this.wadRig.atlasH * T.laraTexScale)));
+    const rigs = [this.wadRig, ...(this.replay && this.ghostRig ? [this.ghostRig] : [])];
+    for (const rig of rigs) {
+      const p = rig.root.position;
+      const dir = new THREE.Vector3(0, 0, 0), tmp = new THREE.Vector3();
+      for (const l of this.lights) {
+        tmp.set(l.pos[0] - p.x, l.pos[1] - (p.y + 0.9), l.pos[2] - p.z);
+        const d = tmp.length(); if (d < 1e-3 || d > l.range * 1.5) continue;
+        const w = (l.intensity * l.mul) / (1 + d * d * 0.04);
+        dir.addScaledVector(tmp.normalize(), w);
+      }
+      if (dir.lengthSq() < 1e-6) dir.set(0.25, 1, 0.35);
+      dir.normalize();
+      dir.transformDirection(cam.matrixWorldInverse);
+      for (const m of rig.materials) {
+        (m.uniforms.lightDirView.value as THREE.Vector3).copy(dir);
+        m.uniforms.shadeAmount.value = T.laraShade;
+        m.uniforms.textureResolution.value.set(Math.max(8, Math.round(rig.atlasW * T.laraTexScale)), Math.max(8, Math.round(rig.atlasH * T.laraTexScale)));
+      }
     }
   }
 
@@ -769,13 +842,19 @@ export class App {
     const L = this.lara;
     dbg.textContent = `${L.state}\nspeed ${Math.hypot(L.pos.x - this.prevPos.x, L.pos.z - this.prevPos.z).toFixed(2)}/frame  vy ${L.vy.toFixed(1)}\ny ${L.pos.y.toFixed(2)}  controls: ${this.inputHandler.mode}${this.flags.god ? '  GOD' : ''}`;
     this.prevPos.copy(L.pos);
+    const lines: string[] = [];
+    if (this.rec.active) lines.push(`● REC  ${this.rec.seconds.toFixed(1)} s  ${this.rec.frameCount} frames`);
+    if (this.replay) lines.push(`▶ REPLAY  ${this.replay.time.toFixed(1)} / ${this.replay.duration.toFixed(1)} s  err ${this.replay.err.toFixed(2)} m`);
+    this.recEl.style.display = lines.length ? 'block' : 'none'; this.recEl.textContent = lines.join('\n');
     if (this.toastTimer > 0) { this.toastTimer -= dt; if (this.toastTimer <= 0) this.toastEl.style.opacity = '0'; }
     const fadeEl = document.getElementById('fade'); if (fadeEl) { this.fade = Math.max(0, this.fade - dt * 1.2); fadeEl.style.opacity = String(this.fade); }
   }
   private prevPos = new THREE.Vector3();
 
   private render(): void {
-    this.renderer.render(this.sceneManager.getScene(), this.camera.getCamera());
+    const cam = this.camera.getCamera();
+    this.sky.update(cam, this.renderer.getRenderer(), this.sceneManager.getScene(), performance.now() / 1000);
+    this.renderer.render(this.sceneManager.getScene(), cam);
   }
 }
 
