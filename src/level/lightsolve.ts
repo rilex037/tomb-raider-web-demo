@@ -139,7 +139,7 @@ export function lightAt(
     if (l.type === 'spot') {
       const dir = spotDir(l, new THREE.Vector3());
       toLight.set(pos.x - l.pos[0], pos.y - l.pos[1], pos.z - l.pos[2]).normalize();
-      f *= coneFactor(dir, toLight.negate(), l.cone, l.penumbra);
+      f *= coneFactor(dir, toLight, l.cone, l.penumbra);
       if (f <= 0) continue;
     }
     if (occ && l.shadows) {
