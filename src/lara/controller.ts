@@ -405,7 +405,7 @@ export class LaraController {
   }
 
   // ---- ledges (TR floor-delta semantics: negative = ledge is above her) ----
-  private findLedge(heading: number, heights: number[], reach: number, topMin: number, topMax: number, at = this.pos): Ledge | null {
+  private findLedge(heading: number, heights: number[], reach: number, topMin: number, topMax: number, at = this.pos, strict = false): Ledge | null {
     const w = this.world; if (!w) return null;
     const fx = Math.sin(heading), fz = Math.cos(heading);
     // nearest wall hit over all probe heights (a hole at one height must not hide the wall at another);
@@ -424,7 +424,7 @@ export class LaraController {
     const tx = -nz, tz = nx, okCos = Math.cos(T.walkSlopeDeg * D2R) - 0.06;
     let top: { y: number; ny: number } | null = null, topSide: { y: number; ny: number } | null = null;
     const probes: unknown[] = [];
-    for (const off of [0, 0.25, -0.25, 0.5, -0.5]) {
+    for (const off of strict ? [0] : [0, 0.25, -0.25, 0.5, -0.5]) {   // strict (shimmy look-ahead): the ledge must really be under the hands
       const t = w.floor(wall.x - nx * 0.12 + tx * off, wall.z - nz * 0.12 + tz * off, topMax, topMin);
       if (tr) probes.push({ off, y: t ? t.y : null, ny: t ? t.ny : null });
       if (!t || t.ny < okCos || t.y < wall.y - 0.02) continue;
@@ -645,7 +645,7 @@ export class LaraController {
         if (this.vSpeed >= 154 && !this.screamed) { this.screamed = true; this.hooks.emit('scream', {}); }
         break;
       case ST.HANG:
-        if (i.left) G(ST.HANG_L); else if (i.right) G(ST.HANG_R);
+        if (i.left && this.canShimmy(-90)) G(ST.HANG_L); else if (i.right && this.canShimmy(90)) G(ST.HANG_R);
         break;
       case ST.REACH: this.sCheckFall(); break;
       case ST.COMPRESS:
@@ -670,13 +670,19 @@ export class LaraController {
         if (this.sCheckFall()) return;
         if (this.goal === ST.RUN) G(ST.STOP);
         break;
-      case ST.JUMP_R: case ST.JUMP_L: case ST.JUMP_UP: this.sCheckFall(); break;
+      case ST.JUMP_R: case ST.JUMP_L: this.sCheckFall(); break;
+      case ST.JUMP_UP:        // TR4 lara_as_upjump: forward speed is steered every tick, for the whole jump
+        if (this.sCheckFall()) break;
+        if (i.up) this.hSpeed = Math.min(this.hSpeed + 2, 5);
+        else if (i.down) this.hSpeed = Math.max(this.hSpeed - 2, -5);
+        else this.hSpeed = this.hSpeed < 0 ? -2 : 2;
+        break;
       case ST.FALL_BACK:
         this.sCheckFall();
         if (i.action && !this.mods.noGrab) G(ST.REACH);
         break;
-      case ST.HANG_L: if (!i.left) G(ST.HANG); break;
-      case ST.HANG_R: if (!i.right) G(ST.HANG); break;
+      case ST.HANG_L: if (!i.left || !this.canShimmy(-90)) G(ST.HANG); break;
+      case ST.HANG_R: if (!i.right || !this.canShimmy(90)) G(ST.HANG); break;
       case ST.SWAN: this.sCheckFall(); break;
       case ST.FAST_DIVE: break;
       // ---- TR4 crouch / crawl ----
@@ -732,21 +738,29 @@ export class LaraController {
   private cJump(): void {
     const c = this.ci, s = this.stateId;
     c.gapPos = DEEP; c.gapNeg = s === ST.REACH ? 0 : -384; c.gapCeil = 192;
-    if (s === ST.JUMP_UP && this.vSpeed < -70) {          // TR4 lara_col_upjump: holding Up/Down while rising nudges her
-      const inp = this.inp();
-      if (inp.up && this.hSpeed < 5) this.hSpeed++; else if (inp.down && this.hSpeed > -5) this.hSpeed -= 2;
-    }
     this.collideRoom(s === ST.JUMP_UP ? 870 : 762);
     if ((s === ST.REACH || s === ST.JUMP_UP) && this.checkHang(s === ST.JUMP_UP ? 870 : 870)) return;
     this.applyOffset();
     const slide = s === ST.FALL || s === ST.REACH || s === ST.JUMP_UP;
-    if (c.type === 'CEIL' || (slide && c.type === 'FRONT_CEIL')) { if (this.vSpeed <= 0) this.vSpeed = 1; }
+    if (s === ST.JUMP_UP && c.type === 'FRONT_CEIL' && this.frontLedgeAbove()) c.type = 'FRONT';   // TR: that front sector is a wall up to the ledge top, not a low ceiling
+    const headIn = c.m.ceil >= 0 && c.m.ceil !== -DEEP;                // TR: mid_ceiling >= 0 is COLL_TOP whatever else (a wall in front) was hit
+    if (c.type === 'CEIL' || headIn || (slide && c.type === 'FRONT_CEIL')) { if (this.vSpeed <= 0) this.vSpeed = 1; }
     else if (!slide && (c.type === 'FRONT' || c.type === 'FRONT_CEIL')) {
       this.animSet(A.SMASH_JUMP, true, 1);
       this.moveAngle += Math.PI; this.hSpeed /= 4; if (this.vSpeed <= 0) this.vSpeed = 1;
       this.hooks.emit('smash', {});
     }
     this.cFall();
+  }
+  /** The 'ceiling' ahead is the underside of a slab whose flat top is within reach: in TR's sector grid that column is a
+   *  wall up to the ledge (COLL_FRONT, grabbable), never COLL_TOP_FRONT. Mesh levels need the test spelled out. */
+  private frontLedgeAbove(): boolean {
+    const w = this.world; if (!w) return false;
+    const r = this.ci.radius * S, fx = this.pos.x + Math.sin(this.ci.angle) * r, fz = this.pos.z + Math.cos(this.ci.angle) * r;
+    const c = w.ceiling(fx, fz, this.pos.y, this.pos.y + 870 * S + 0.05);
+    if (!c) return false;
+    const top = w.floor(fx, fz, c.y + 1.6, c.y + 0.02);
+    return !!top && top.ny > 0.7;
   }
   private cFall(): void {
     if (this.vSpeed <= 0 || this.ci.m.floor > 0) return;
@@ -779,6 +793,31 @@ export class LaraController {
     this.applyOffset(); this.snapFloor();
   }
   /** hang state: stay glued to the ledge, shimmy along it, let go when Action is released */
+  /** hanging body (feet..hands) swept one step sideways: any solid it would overlap blocks the shimmy */
+  private bodyBlockedAhead(dx: number, dz: number): boolean {
+    const w = this.world; if (!w) return false;
+    const c = new THREE.Vector3(), n = new THREE.Vector3();
+    for (const h of [0.15, 0.5, 0.9, 1.3, 1.7]) {
+      c.set(this.pos.x + dx * 0.06, this.pos.y + h, this.pos.z + dz * 0.06);
+      const x0 = c.x, y0 = c.y, z0 = c.z;
+      if (w.pushOut(c, 0.1, n) && Math.hypot(c.x - x0, c.y - y0, c.z - z0) > 0.02) return true;
+    }
+    return false;
+  }
+
+  /** TR LaraHangTest: she may shimmy only if a ledge exists one body radius ahead in the shimmy direction, at the centre of the wall (no side tolerance) */
+  private canShimmy(deltaDeg: number): boolean {
+    const w = this.world; if (!w) return true;
+    const a = this.yaw - deltaDeg * D2R, dx = Math.sin(a), dz = Math.cos(a);
+    const r = w.ray(this.pos.x, this.pos.y + 1.0, this.pos.z, dx, 0, dz, 0.45);
+    if (r && Math.abs(r.ny) < 0.5) return false;                       // inner corner
+    if (this.bodyBlockedAhead(dx, dz)) return false;                    // legs / feet would clip into geometry below or beside the ledge
+    const top = this.wad.top(this.anim, this.frame) * S;
+    const at = this.pos.clone(); at.x += dx * 0.2; at.z += dz * 0.2;
+    const L = this.findLedge(this.yaw, [top - 0.3], 0.2 + 0.45, this.pos.y + top - 0.45, this.pos.y + top + 0.45, at, true);
+    return !!L && L.headroom >= T.hangClearance && L.ny >= 0.9;
+  }
+
   private cHang(deltaDeg: number): void {
     const i = this.inp();
     this.moveAngle = this.yaw - deltaDeg * D2R;
@@ -798,7 +837,7 @@ export class LaraController {
     let blocked = false;
     if (lateral && this.world) {
       const r = this.world.ray(this.pos.x, this.pos.y + 1.0, this.pos.z, Math.sin(this.moveAngle), 0, Math.cos(this.moveAngle), 0.45);
-      blocked = !!r && Math.abs(r.ny) < 0.5;
+      blocked = (!!r && Math.abs(r.ny) < 0.5) || !this.canShimmy(deltaDeg);
     }
     if (!L || L.headroom < T.hangClearance || L.ny < 0.9 || blocked) {
       if (lateral) { this.pos.copy(this.prevPos); this.animSet(A.HANG, true, 21); }
@@ -920,7 +959,7 @@ export class LaraController {
       case ST.JUMP_BACK: this.cAngle(180); this.cJump(); break;
       case ST.JUMP_R: this.cAngle(90); this.cJump(); break;
       case ST.JUMP_L: this.cAngle(-90); this.cJump(); break;
-      case ST.JUMP_UP: this.cAngle(0); this.cJump(); break;
+      case ST.JUMP_UP: this.cAngle(this.hSpeed < 0 ? 180 : 0); this.moveAngle = this.yaw; this.cJump(); break;   // TR4: collision faces backwards while drifting back
       case ST.FALL_BACK: this.cAngle(180); this.cJump(); break;
       case ST.HANG_L: this.cHang(-90); break;
       case ST.HANG_R: this.cHang(90); break;
