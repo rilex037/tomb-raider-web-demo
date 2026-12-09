@@ -76,6 +76,7 @@ export class App {
   private laraAtlas!: THREE.Texture;
   private recUnhook: (() => void) | null = null;
   private recEl!: HTMLDivElement;
+  private lastRec: RecFile | null = null;
 
   private levelModel = new PolyModel();
   private xf: LevelTransform = { origin: new THREE.Vector3(0, 0, 0), blockSize: 0.5 };
@@ -603,6 +604,7 @@ export class App {
     }
     if (event.code === 'F1' && !typing) { event.preventDefault(); this.flags.hud = !this.flags.hud; }
     if (event.code === 'KeyR' && !typing && !this.editorMode && event.shiftKey) this.respawn();
+    if (event.code === 'KeyP' && !typing && !event.repeat && this.lastRec) this.startReplay(this.lastRec);
     if (event.code === 'KeyR' && !typing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) this.toggleRecord();
   };
 
@@ -757,13 +759,16 @@ export class App {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' }));
     a.download = name; a.click(); URL.revokeObjectURL(a.href);
-    this.flash(`saved ${name} (${file.summary.frames} frames, ${file.summary.seconds.toFixed(1)} s)`, 2.5);
+    this.lastRec = file;
+    this.startReplay(file);   // the ghost plays it straight away; P plays it again
+    this.flash(`saved ${name} (${file.summary.frames} frames, ${file.summary.seconds.toFixed(1)} s) — replaying`, 2.5);
   }
 
   private async loadState(file: File): Promise<void> {
     try {
       const rec = JSON.parse(await file.text()) as RecFile;
       if (rec.format !== 'lara-rec' || !Array.isArray(rec.frames)) throw new Error('not a lara recording');
+      this.lastRec = rec;
       this.startReplay(rec);
     } catch (error) {
       this.editor.setStatus('load state failed: ' + (error as Error).message);

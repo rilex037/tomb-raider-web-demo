@@ -138,7 +138,7 @@ export class LaraController {
       if (cur instanceof THREE.Vector3 && v && typeof v === 'object' && '$v3' in v) { const a = (v as { $v3: number[] }).$v3; cur.set(a[0], a[1], a[2]); }
       else me[k] = de(v);
     }
-    this.snapRender();
+    this.draw();   // not snapRender(): that would zero the tick accumulator and prevPos and shift the sub-tick timing
   }
 
   warp(p: THREE.Vector3, yaw?: number): void {

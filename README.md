@@ -39,7 +39,7 @@ npm run dev        # http://localhost:4200
 
 ## Debug recording
 
-- **R** starts / stops a recording (red `REC` line at the top). Stopping downloads `lara-rec-<time>.json`.
+- **R** starts / stops a recording (red `REC` line at the top). Stopping downloads `lara-rec-<time>.json` and immediately replays it with a ghost; **P** replays the last recording again.
 - **load state** (editor panel, below *load*) or `?load=<level>&replay=<url>` replays a recording: a ghost Lara repeats the whole run while you keep playing your own, and disappears when it ends. The toast then says whether the replay matched the recording or where it diverged.
 - The file holds the full start state, then per rendered frame the delta time + pressed keys + the resulting state, every hook event, external calls (warp / teleport / impulse / kill) and a trace of every grab / climb / hang decision with the reason for each refusal (`trace[].why`, ledge probes, floor samples). The format is explained in the file's own `how` field, so it can be handed straight to an agent.
 
