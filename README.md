@@ -40,13 +40,14 @@ graph below.
 
 ```
 lara      no dependencies (three only)      the character
-level     —                                 block levels: formats, mesh, light solve, sky, props, collision, loading
+look      —                                 look settings + shared shader uniforms (resolution, light curve, colour depth, fog)
+level     look                              block levels: formats, mesh, light solve, sky, props, collision, loading
 hud       —                                 overlay: health, toast, FPS, recording strip
 triggers  lara                              level logic boxes
 input     lara                              keyboard / mouse -> LaraInput
-render    lara, level                       stage, object shader, blob shadow, character look
+render    lara, level, look                 stage, object shader, blob shadow, character look
 debug     lara, input                       record / replay / ghost
-editor    lara, level, triggers, input      light rig, triggers, Lara, tuning tabs + free camera
+editor    lara, level, triggers, input, look  light rig, triggers, Lara, look, tuning tabs + free camera, undo, copy / paste
 app       all                               composition root (src/app/App.ts)
 content   level, triggers                   built-in test course
 ```
@@ -95,25 +96,54 @@ WAD; there is just no handler. Footstep / sound commands are emitted as hooks; n
 
 - `LevelRuntime` owns the loaded level: block model, mesh, light rig, sky, props, `world` (collision). `apply(content)`
   swaps the whole level; `loadLevelFiles(files)` turns files into content.
-- Lights are never three.js lights. The rig is solved into per-vertex colours (linear gradient falloff from the level
-  ambient, summed; Gouraud between). The solve runs live on every edit. Per-light occlusion uses a voxel DDA through
-  the block grid (on by default). Lara samples the same solve at her position.
+- Lights are never three.js lights. The rig is solved into per-vertex colours (linear gradient falloff, Gouraud between).
+  Overlapping lights do not pile up: they combine with the `overlap` mode of the Look tab (default `max`: the brightest
+  one wins, so lights side by side never blow out; `screen` stacks softly without clipping; `add` is the plain sum), then
+  the level ambient is added on top. A light has colour + `intensity` (the old separate HDR multiplier `mul` is gone:
+  older files get it folded into the intensity on load). The solve runs live on every edit. Per-light occlusion uses a
+  voxel DDA through the block grid (on by default). Lara samples the same solve at her position.
 - Surfaces steeper than 45° are not walkable: she slides.
 - Props (`.glb` items of a project) use the same object shader as Lara with the level's vertex solve; opaque parts block her.
-- Rendering is at native `devicePixelRatio`; the retro look comes from dithered sampling, triplanar projection and a
-  world-anchored 16 cells/m dither grid, not a blurry canvas.
+- Rendering defaults to native `devicePixelRatio`; the retro look comes from dithered sampling, triplanar projection and a
+  world-anchored 16 cells/m dither grid, not a blurry canvas. Everything about the look is a setting (see Look below).
+
+### Look (`src/modules/look`)
+
+One `look` object holds every setting that changes how the game is drawn, and the shader uniforms for them. The uniforms
+are shared by the level shader and the object shader (Lara, props), so one change restyles everything instantly. The
+shared GLSL tail is `look.glsl`, included in both shaders as `<lara_look>`. Settings are remembered in this browser
+(`localStorage`, key `lara-look`); the defaults reproduce the original look.
+
+| Setting | What it does |
+|---|---|
+| render scale, smooth upscale | internal resolution (100 % / ½ / ⅓ / ¼ …), upscaled with hard pixels or smoothed |
+| cells / m, softness | size of one texture cell on level surfaces (16 = original), how much a cell averages its texture |
+| overlap | how overlapping lights combine: `max` / `screen` / `add` |
+| gain, gamma, bands | global light brightness, gradient curve (<1 lifts darks), N visible light bands (dithered) |
+| saturation, colour levels, dither | colour depth per channel (32 ≈ PS1, 8 = crunchy) with a 4×4 Bayer dither |
+| fog, fog colour | exponential distance fog |
+| Lara texture size, shading | Lara's own texture quantisation and directional shading (`T.laraTexScale`, `T.laraShade`) |
+
+Presets: original (old additive blend), default, PS1, crunchy, clean.
 
 ### Editor (TAB)
 
 The game keeps running; the camera becomes a free orbit (right-drag; Space ×4, Shift ×2, Ctrl ×0.25, E/Q up/down, F frames
 the selection).
 
-- **Lights**: add point / spot, move with the translate gizmo (Shift snaps 0.2 m), position / intensity / range / colour +
-  HDR / cone / penumbra / yaw / pitch / occlusion, ambient. Delete, arrows and PgUp / PgDn nudge.
+- **Global edit keys** (every object kind, every tab): **Ctrl+Z** undo, **Ctrl+Y** / **Ctrl+Shift+Z** redo, **Ctrl+C** copy the
+  selected light or trigger, **Ctrl+V** paste it at the view centre. Copies carry every property. **Shift+drag** a gizmo
+  handle clones the selection and moves the clone (one undo step). **Ctrl+drag** snaps (lights 0.2 m; triggers invert
+  their snap checkbox). Undo covers lights, ambient, triggers, spawn, Look settings and tuning; one gesture (a slider
+  drag, a gizmo drag, a held key) is one step. History is cleared when a level loads. Text fields keep their own native
+  undo / copy / paste.
+- **Lights**: add point / spot, move with the translate gizmo, position / intensity / range / colour /
+  cone / penumbra / yaw / pitch / occlusion, ambient. Delete, arrows and PgUp / PgDn nudge.
 - **Triggers**: boxes in world metres watching Lara's body centre. Kinds: checkpoint, teleport, kill, damage, heal,
   message, light, hook, launch, zone (noGrab, noJump, noClimb, noControl, slippery, speedScale, gravityScale). Fire on
   enter / exit / stay / action. Each firing is announced as hook `trigger` and the box's own hook name.
 - **Lara**: teleport to view centre, set spawn, respawn, heal, kill, god mode, control scheme, live hook log.
+- **Look**: the settings table above, live, with presets.
 - **Tuning**: every number in `lara/tuning.ts`, live; saved into `level.json`.
 - **load** a project zip or `level.bin` + `level.json`; **load state** replays a recording.
 

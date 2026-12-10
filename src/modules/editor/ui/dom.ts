@@ -24,6 +24,8 @@ export const EDITOR_CSS = `
 #lr-panel button{background:#2c2416;color:#e6dcc2;border:1px solid #7a6432;border-radius:3px;
   padding:3px 8px;font:inherit;cursor:pointer}
 #lr-panel button:hover{background:#4a3c1e}
+#lr-panel button:disabled{opacity:.38;cursor:default;background:#2c2416}
+#lr-panel .bar{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px}
 #lr-panel button.on{background:#5a481f;border-color:#c9a75a}
 #lr-panel .lrow{display:flex;align-items:center;gap:6px;padding:2px 4px;border-radius:3px;cursor:pointer}
 #lr-panel .lrow:hover{background:#241e14}
@@ -42,4 +44,47 @@ export const EDITOR_CSS = `
 
 export function injectEditorCss(): void {
   const style = el('style'); style.textContent = EDITOR_CSS; document.head.appendChild(style);
+}
+
+/** true while a text-like field has the keyboard (typing, native text undo / copy / paste must keep working). Sliders,
+ *  checkboxes and buttons do NOT count, so Ctrl+Z / Ctrl+C / Ctrl+V still reach the editor after you drag a slider. */
+export function isTextEntry(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  if (!t) return false;
+  if (t.tagName === 'TEXTAREA' || t.isContentEditable) return true;
+  if (t.tagName !== 'INPUT') return false;
+  return !['range', 'checkbox', 'radio', 'color', 'button', 'file'].includes((t as HTMLInputElement).type);
+}
+
+/** labelled slider row used by the property panes; calls `set` on every input */
+export function sliderRow(label: string, min: number, max: number, step: number, value: number, set: (v: number) => void, fmt?: (v: number) => string): HTMLDivElement {
+  const row = el('div', 'row');
+  row.append(el('label', '', label));
+  const inp = el('input'); inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step); inp.value = String(value);
+  const f = fmt ?? ((v: number) => v.toFixed(step < 0.1 ? 2 : step < 1 ? 1 : 0));
+  const val = el('span', 'val', f(value));
+  inp.addEventListener('input', () => { set(+inp.value); val.textContent = f(+inp.value); });
+  row.append(inp, val);
+  return row;
+}
+
+export function checkRow(label: string, value: boolean, set: (v: boolean) => void): HTMLDivElement {
+  const row = el('div', 'row'); row.append(el('label', '', label));
+  const c = el('input'); c.type = 'checkbox'; c.checked = value;
+  c.addEventListener('change', () => set(c.checked)); row.append(c);
+  return row;
+}
+
+export function selectRow<T extends string>(label: string, opts: readonly T[], value: T, set: (v: T) => void): HTMLDivElement {
+  const row = el('div', 'row'); row.append(el('label', '', label));
+  const s = el('select'); for (const o of opts) { const op = el('option', '', o); op.value = o; s.append(op); } s.value = value;
+  s.addEventListener('change', () => set(s.value as T)); row.append(s);
+  return row;
+}
+
+export function colorRow(label: string, hex: string, set: (hex: string) => void): HTMLDivElement {
+  const row = el('div', 'row'); row.append(el('label', '', label));
+  const c = el('input'); c.type = 'color'; c.value = hex;
+  c.addEventListener('input', () => set(c.value)); row.append(c);
+  return row;
 }

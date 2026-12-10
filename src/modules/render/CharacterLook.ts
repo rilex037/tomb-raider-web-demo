@@ -37,7 +37,7 @@ export class CharacterLook {
       for (const l of lights) {
         tmp.set(l.pos[0] - p.x, l.pos[1] - (p.y + 0.9), l.pos[2] - p.z);
         const d = tmp.length(); if (d < 1e-3 || d > l.range * 1.5) continue;
-        const w = (l.intensity * l.mul) / (1 + d * d * 0.04);
+        const w = l.intensity / (1 + d * d * 0.04);
         dir.addScaledVector(tmp.normalize(), w);
       }
       if (dir.lengthSq() < 1e-6) dir.set(0.25, 1, 0.35);

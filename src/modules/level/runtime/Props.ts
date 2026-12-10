@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { TriMesh } from '@/modules/level/collision/TriMesh';
-import { lightAt, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
+import { lightAt, type LightBlend, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
 import type { PolyModel } from '@/modules/level/poly';
 import type { ProjectModel } from '@/modules/level/project';
 import { ModelLoader } from '@/modules/level/runtime/ModelLoader';
@@ -77,7 +77,7 @@ export class Props {
   }
 
   /** per-vertex light: the same TR gradient maths the level uses (lightAt at each vertex) */
-  relight(model: PolyModel, xf: LevelTransform, lights: LightDef[], ambient: number): void {
+  relight(model: PolyModel, xf: LevelTransform, lights: LightDef[], ambient: number, blend: LightBlend): void {
     if (!this.group) return;
     const occ = { model, xf, half: 0 };
     const v = new THREE.Vector3();
@@ -91,7 +91,7 @@ export class Props {
       if (!col) return;
       for (let i = 0; i < pos.count; i++) {
         v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
-        const [r, gg, b] = lightAt(v, lights, ambient, occ);
+        const [r, gg, b] = lightAt(v, lights, ambient, occ, blend);
         col.setXYZ(i, r, gg, b);
       }
       col.needsUpdate = true;

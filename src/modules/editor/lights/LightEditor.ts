@@ -8,6 +8,7 @@ import type { EditorShell } from '@/modules/editor/EditorShell';
 // The light-rig editor. The game keeps running in realtime, the mouse comes free, and every light change
 // re-runs the gradient solve live. Lights are never three.js lights — they are entries in the rig the solve reads;
 // select one (list row or bulb), then move it with the translate manipulator (a port of 3dcraft's Gizmo.cs).
+// Shift+drag a handle clones the light (all properties) and moves the clone; Ctrl+drag snaps; Ctrl+C / Ctrl+V are global (Editor).
 
 export interface LightEditorHost {
   scene: THREE.Scene;
@@ -24,7 +25,11 @@ export interface LightEditorHost {
 interface Drag { id: string; handle: number; startPos: THREE.Vector3; startS: number; startHit: THREE.Vector3; }
 
 export class LightEditor {
+  readonly kind = 'light' as const;
+  readonly tab = 'Lights';
   private pane = el('div');
+  private ambInput!: HTMLInputElement;
+  private ambVal!: HTMLSpanElement;
   private listEl = el('div');
   private propsEl = el('div');
   private posInputs: HTMLInputElement[] = [];
@@ -53,6 +58,47 @@ export class LightEditor {
   private get picking(): boolean { return this.mode && this.h.shell.activeTab === 'Lights'; }
   private sel(): LightDef | null { return this.h.getLights().find((l) => l.id === this.selected) ?? null; }
 
+  // ---------- copy / paste / clone (used by the global editor shortcuts and Shift+drag) ----------
+  hasSelection(): boolean { return this.sel() !== null; }
+
+  /** the selected light as JSON (every property), or null */
+  copySelection(): string | null { const l = this.sel(); return l ? JSON.stringify(l) : null; }
+
+  /** add a copy of a copied light, standing at the view point (height kept unless that is far from the surface in view) */
+  pasteAt(json: string, at: THREE.Vector3): LightDef {
+    const src = JSON.parse(json) as LightDef;
+    const l = this.copyOf(src);
+    let y = Math.abs(src.pos[1] - at.y) > 4 ? at.y + 0.4 : src.pos[1];
+    let x = at.x;
+    while (this.h.getLights().some((o) => Math.abs(o.pos[0] - x) < 0.05 && Math.abs(o.pos[1] - y) < 0.05 && Math.abs(o.pos[2] - at.z) < 0.05)) x += 0.5;
+    y = Math.max(0.05, y);
+    l.pos = [x, y, at.z];
+    this.h.getLights().push(l);
+    this.select(l.id);
+    this.h.onChanged();
+    this.h.shell.setStatus(`pasted ${this.lightName(l)}`);
+    return l;
+  }
+
+  /** duplicate the selected light in place and select the copy (Shift+drag moves it) */
+  cloneSelected(): LightDef | null {
+    const src = this.sel();
+    if (!src) return null;
+    const l = this.copyOf(src);
+    this.h.getLights().push(l);
+    this.select(l.id);
+    this.h.onChanged();
+    this.h.shell.setStatus(`cloned ${this.lightName(l)}`);
+    return l;
+  }
+
+  /** deep copy with a fresh id; nothing is left out (colour, range, cone, penumbra, aim, occlusion, switched-off state …) */
+  private copyOf(src: LightDef): LightDef {
+    const l = JSON.parse(JSON.stringify(src)) as LightDef;
+    l.id = this.nextId();
+    return l;
+  }
+
   // ---------- panel ----------
   private buildPane(): void {
     const p = this.pane;
@@ -61,6 +107,7 @@ export class LightEditor {
     ambRow.append(el('label', '', 'ambient'));
     const amb = el('input'); amb.type = 'range'; amb.min = '0'; amb.max = '0.5'; amb.step = '0.01';
     const ambVal = el('span', 'val');
+    this.ambInput = amb; this.ambVal = ambVal;
     amb.value = String(this.h.getAmbient()); ambVal.textContent = (+amb.value).toFixed(2);
     amb.addEventListener('input', () => { this.h.setAmbient(+amb.value); ambVal.textContent = (+amb.value).toFixed(2); this.h.onChanged(); });
     ambRow.append(amb, ambVal);
@@ -92,8 +139,8 @@ export class LightEditor {
     const l: LightDef = {
       id: this.nextId(), type,
       pos: [p.x, p.y + 0.4, p.z],
-      hue: type === 'spot' ? [1, 0.93, 0.78] : [1, 0.86, 0.62], mul: 1.2,
-      intensity: type === 'spot' ? 2 : 1.4,
+      hue: type === 'spot' ? [1, 0.93, 0.78] : [1, 0.86, 0.62],
+      intensity: type === 'spot' ? 2.4 : 1.7,
       range: type === 'spot' ? 8 : 5,
       cone: 36, penumbra: 0.3,
       yaw: 0, pitch: -90,
@@ -125,6 +172,7 @@ export class LightEditor {
 
   /** rebuild after a level load */
   syncLights(): void {
+    this.ambInput.value = String(this.h.getAmbient()); this.ambVal.textContent = this.h.getAmbient().toFixed(2);
     this.gizmos.destroyAll();
     if (!this.h.getLights().some((l) => l.id === this.selected)) this.selected = null;
     this.renderList();
@@ -138,8 +186,7 @@ export class LightEditor {
     for (const l of this.h.getLights()) {
       const row = el('div', 'lrow' + (l.id === this.selected ? ' sel' : ''));
       const dot = el('span', 'dot');
-      const m = Math.max(1, l.mul);
-      dot.style.background = `rgb(${Math.min(255, l.hue[0] * m * 255) | 0},${Math.min(255, l.hue[1] * m * 255) | 0},${Math.min(255, l.hue[2] * m * 255) | 0})`;
+      dot.style.background = `rgb(${Math.min(255, l.hue[0] * 255) | 0},${Math.min(255, l.hue[1] * 255) | 0},${Math.min(255, l.hue[2] * 255) | 0})`;
       const del = el('button', 'del', '×');
       del.addEventListener('click', (e) => { e.stopPropagation(); this.removeLight(l.id); });
       row.append(dot, el('span', 'nm', this.lightName(l)), del);
@@ -202,11 +249,8 @@ export class LightEditor {
       l.hue[2] = parseInt(col.value.slice(5, 7), 16) / 255;
       this.renderList(); this.h.onChanged();
     });
-    const mul = el('input'); mul.type = 'range'; mul.min = '0.2'; mul.max = '4'; mul.step = '0.05'; mul.value = String(l.mul);
-    const mulVal = el('span', 'val', l.mul.toFixed(2));
-    mul.addEventListener('input', () => { l.mul = +mul.value; mulVal.textContent = l.mul.toFixed(2); this.h.onChanged(); });
-    cRow.append(col, mulVal, mul);
-    box.append(cRow, this.slider('hdr ×', 0.2, 4, 0.05, l.mul, (v) => { l.mul = v; }));
+    cRow.append(col);
+    box.append(cRow);
 
     if (l.type === 'spot') {
       box.append(this.slider('cone °', 5, 90, 1, l.cone, (v) => { l.cone = v; }));
@@ -268,7 +312,7 @@ export class LightEditor {
       if (!this.picking) return;
       if (e.button !== 0 || e.altKey) return;   // RMB / MMB / Alt+LMB belong to the free editor camera
       // 1. manipulator handles of the selected light — that's how lights are moved, exactly like 3dcraft's translate tool
-      const sel = this.sel();
+      let sel = this.sel();
       if (sel) {
         const { ro, rd } = this.rayOf(e);
         const P = new THREE.Vector3(sel.pos[0], sel.pos[1], sel.pos[2]);
@@ -277,6 +321,7 @@ export class LightEditor {
         if (h >= 0) {
           const start = this.manip.beginDrag(h, ro, rd, P);
           if (!start) return;
+          if (e.shiftKey) sel = this.cloneSelected() ?? sel;   // Shift+drag = copy: the clone (every property) is what moves
           this.hot = h; this.manip.setHot(h);
           this.drag = { id: sel.id, handle: h, startPos: P.clone(), ...start };
           try { cv.setPointerCapture(e.pointerId); } catch { /* capture is best-effort; the drag works without it */ }
@@ -305,8 +350,8 @@ export class LightEditor {
     if (!l) return;
     const { ro, rd } = this.rayOf(e);
     let delta = this.manip.dragDelta(d.handle, ro, rd, d.startS, d.startHit, d.startPos);
-    if (e.shiftKey) {
-      // 3dcraft snapping: round the absolute world coordinate of every axis that moved
+    if (e.ctrlKey || e.metaKey) {
+      // 3dcraft snapping (Ctrl held): round the absolute world coordinate of every axis that moved
       const np = d.startPos.clone().add(delta);
       for (let i = 0; i < 3; i++) {
         if (Math.abs(delta.getComponent(i)) > 1e-6) np.setComponent(i, Math.round(np.getComponent(i) / GIZ_SNAP) * GIZ_SNAP);

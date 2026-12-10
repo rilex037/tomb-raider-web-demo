@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { PolyModel } from '@/modules/level/poly';
 import { loadProject, largestPoly } from '@/modules/level/project';
-import type { LightDef, LevelTransform } from '@/modules/level/lightsolve';
+import { normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
 import type { SkyDef } from '@/modules/level/sky';
 import { textureFromBytes } from '@/modules/level/runtime/textures';
 import type { LevelContent } from '@/modules/level/runtime/content';
@@ -55,7 +55,7 @@ async function fromProject(zip: File, sc: Sidecar | null): Promise<{ content: Le
   let lights: LightDef[] = pd.lights, ambient: number | null = null, spawn: THREE.Vector3 | null = null;
   // a level.json next to the zip (saved from this editor) adds lights / spawn / triggers to the project
   if (sc) {
-    if (Array.isArray(sc.lights) && (sc.lights as LightDef[]).length) lights = sc.lights as LightDef[];
+    if (Array.isArray(sc.lights) && (sc.lights as LightDef[]).length) lights = (sc.lights as unknown[]).map(normalizeLight);
     if (typeof sc.ambient === 'number') ambient = sc.ambient;
     const sp = vec3(sc.laraSpawn); if (sp) spawn = new THREE.Vector3(...sp);
   }
@@ -74,7 +74,7 @@ async function fromBinAndJson(bin: File, json: File, sc: Sidecar): Promise<{ con
       model: PolyModel.fromRecord(new Uint8Array(await bin.arrayBuffer())),
       xf: { origin: new THREE.Vector3(origin[0], origin[1], origin[2]), blockSize: (sc.blockScale as number | undefined) ?? 0.5 },
       materials: new Map(),
-      lights: (sc.lights as LightDef[] | undefined) ?? [],
+      lights: Array.isArray(sc.lights) ? (sc.lights as unknown[]).map(normalizeLight) : [],
       ambient: (sc.ambient as number | undefined) ?? null,
       sky: sc.sky && typeof sc.sky === 'object' ? (sc.sky as SkyDef) : null,
       props: [],

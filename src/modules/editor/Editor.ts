@@ -1,13 +1,17 @@
 import * as THREE from 'three';
-import type { Hooks, LaraController } from '@/modules/lara';
+import { T, applyTuning, type Hooks, type LaraController } from '@/modules/lara';
 import type { LightDef } from '@/modules/level';
-import type { TriggerSystem } from '@/modules/triggers';
+import { look, type LookSettings } from '@/modules/look';
+import type { TriggerDef, TriggerSystem } from '@/modules/triggers';
 import { EditorCamera } from '@/modules/editor/EditorCamera';
 import { EditorShell } from '@/modules/editor/EditorShell';
+import { History } from '@/modules/editor/history/History';
 import { LightEditor } from '@/modules/editor/lights/LightEditor';
 import { LaraPane } from '@/modules/editor/panes/LaraPane';
+import { LookPane } from '@/modules/editor/panes/LookPane';
 import { TuningPane } from '@/modules/editor/panes/TuningPane';
 import { TriggerEditor } from '@/modules/editor/triggers/TriggerEditor';
+import { el, isTextEntry } from '@/modules/editor/ui/dom';
 
 export interface EditorHost {
   scene: THREE.Scene; camera: THREE.PerspectiveCamera; canvas: HTMLCanvasElement;
@@ -23,6 +27,9 @@ export interface EditorHost {
   /** triggers were edited: persist */
   onTriggersEdited(): void;
   setSpawn(p: THREE.Vector3): void;
+  /** spawn point as stored in the level (for undo) */
+  getSpawn(): [number, number, number];
+  restoreSpawn(p: [number, number, number]): void;
   respawn(): void;
   flags: { god: boolean; showBoxes: boolean; hud: boolean };
   setInputMode(m: 'tank' | 'camera'): void;
@@ -31,35 +38,58 @@ export interface EditorHost {
   onLoadState(file: File): void;
 }
 
-/** The editor: window shell + light rig, triggers, Lara and tuning tabs + the free camera. */
+/** The editor: window shell + light rig, triggers, Lara, look and tuning tabs + the free camera, with global undo and copy / paste. */
 export class Editor {
   readonly shell: EditorShell;
   readonly lights: LightEditor;
   readonly triggers: TriggerEditor;
   readonly camera: EditorCamera;
+  readonly history: History;
   private laraPane: LaraPane;
+  private lookPane: LookPane;
+  private tuningPane: TuningPane;
   private on = false;
+  /** the global clipboard: one copied object of any kind (lights, triggers …) as JSON */
+  private clip: { kind: 'light' | 'trigger'; json: string } | null = null;
+  private btn: Record<'undo' | 'redo' | 'copy' | 'paste', HTMLButtonElement>;
 
   constructor(private h: EditorHost) {
     this.shell = new EditorShell({ onLoadFiles: h.onLoadFiles, onLoadState: h.onLoadState });
+    // every edit goes through these: the host does its job, then the history records the change
+    const lightsEdited = () => { h.onLightsEdited(); this.history?.commit(); };
+    const triggersEdited = () => { h.onTriggersEdited(); this.history?.commit(); };
     this.lights = new LightEditor({
       scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell,
       getLights: h.getLights, getAmbient: h.getAmbient, setAmbient: h.setAmbient,
-      getSpawnPoint: h.getViewPoint, onChanged: h.onLightsEdited,
+      getSpawnPoint: h.getViewPoint, onChanged: lightsEdited,
     });
     this.triggers = new TriggerEditor({
       scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell, triggers: h.triggers,
-      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: h.onTriggersEdited, flags: h.flags,
+      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: triggersEdited, flags: h.flags,
     });
     this.laraPane = new LaraPane({
       shell: this.shell, lara: h.lara, hooks: h.hooks, getViewPoint: h.getViewPoint, setSpawn: h.setSpawn, respawn: h.respawn,
-      changed: h.onTriggersEdited, flags: h.flags, setInputMode: h.setInputMode, getInputMode: h.getInputMode,
+      changed: triggersEdited, flags: h.flags, setInputMode: h.setInputMode, getInputMode: h.getInputMode,
     });
-    new TuningPane(this.shell);
+    this.lookPane = new LookPane(this.shell, lightsEdited);
+    this.tuningPane = new TuningPane(this.shell);
 
     this.camera = new EditorCamera(h.canvas, h.camera);
     this.camera.getPivot = () => h.lara.pos.clone();
     this.camera.onFrame = () => this.frameSelection();
+
+    this.history = new History({
+      lights: { capture: () => h.getLights(), restore: (v) => { const a = h.getLights(); a.splice(0, a.length, ...(v as LightDef[])); } },
+      ambient: { capture: () => h.getAmbient(), restore: (v) => h.setAmbient(v as number) },
+      triggers: { capture: () => h.triggers.defs, restore: (v) => h.triggers.set(v as TriggerDef[]) },
+      spawn: { capture: () => h.getSpawn(), restore: (v) => h.restoreSpawn(v as [number, number, number]) },
+      look: { capture: () => look.settings, restore: (v) => look.set(v as Partial<LookSettings>) },
+      tuning: { capture: () => T, restore: (v) => applyTuning(v as Record<string, unknown>) },
+    }, (changed) => this.afterRestore(changed));
+    this.btn = this.buildToolbar();
+    this.history.onChange(() => this.updateToolbar());
+    this.updateToolbar();
+    this.bindShortcuts();
     this.setMode(false);
   }
 
@@ -67,6 +97,84 @@ export class Editor {
   setStatus(msg: string): void { this.shell.setStatus(msg); }
   /** rebuild light visuals after a level load */
   syncLights(): void { this.lights.syncLights(); }
+  /** a level was loaded: the current state is the new starting point, nothing to undo */
+  resetHistory(): void { this.history.reset(); }
+
+  // ---------------------------------------------------------------- undo / redo / copy / paste
+  undo(): void {
+    if (this.history.undo()) this.shell.setStatus(`undo — ${this.history.undoCount} more`);
+    else this.shell.setStatus('nothing to undo');
+  }
+  redo(): void {
+    if (this.history.redo()) this.shell.setStatus(`redo — ${this.history.redoCount} more`);
+    else this.shell.setStatus('nothing to redo');
+  }
+
+  /** copy the selected object (the tab you are on decides when both a light and a trigger are selected) */
+  copy(): void {
+    const eds = [this.lights, this.triggers] as const;
+    const ed = eds.find((e) => this.shell.activeTab === e.tab && e.hasSelection()) ?? eds.find((e) => e.hasSelection());
+    const json = ed?.copySelection();
+    if (!ed || !json) { this.shell.setStatus('nothing selected to copy'); return; }
+    this.clip = { kind: ed.kind, json };
+    this.updateToolbar();
+    this.shell.setStatus(`copied ${ed.kind} — Ctrl+V pastes it at the view centre`);
+  }
+
+  /** paste the clipboard at the centre of the view, with every property */
+  paste(): void {
+    if (!this.clip) { this.shell.setStatus('clipboard is empty — select something and press Ctrl+C'); return; }
+    const ed = this.clip.kind === 'light' ? this.lights : this.triggers;
+    this.shell.showTab(ed.tab);          // first, so the tab switch cannot deselect the pasted object
+    ed.pasteAt(this.clip.json, this.h.getViewPoint());
+  }
+
+  private afterRestore(changed: string[]): void {
+    const has = (k: string) => changed.includes(k);
+    if (has('lights') || has('ambient') || has('look')) this.h.onLightsEdited();   // re-solve the gradient
+    if (has('lights') || has('ambient')) this.lights.syncLights();
+    if (has('triggers')) this.triggers.refresh();
+    if (has('triggers') || has('spawn')) this.h.onTriggersEdited();                 // persist
+    if (has('look') || has('tuning')) this.lookPane.refresh();
+    if (has('tuning')) this.tuningPane.refresh();
+  }
+
+  private buildToolbar(): Record<'undo' | 'redo' | 'copy' | 'paste', HTMLButtonElement> {
+    const mk = (label: string, title: string, fn: () => void) => {
+      const b = el('button', '', label); b.title = title; b.addEventListener('click', fn); this.shell.toolbar.append(b); return b;
+    };
+    const btn = {
+      undo: mk('↶ undo', 'Ctrl+Z', () => this.undo()),
+      redo: mk('↷ redo', 'Ctrl+Y / Ctrl+Shift+Z', () => this.redo()),
+      copy: mk('copy', 'Ctrl+C', () => this.copy()),
+      paste: mk('paste', 'Ctrl+V', () => this.paste()),
+    };
+    const hint = el('div', 'hint', 'Ctrl+Z / Y undo · Ctrl+C / V copy·paste · Shift+drag a handle = clone · Ctrl+drag = snap');
+    hint.style.cssText = 'margin:2px 0 0;width:100%';
+    this.shell.toolbar.append(hint);
+    return btn;
+  }
+
+  private updateToolbar(): void {
+    this.btn.undo.disabled = this.history.undoCount === 0;
+    this.btn.redo.disabled = this.history.redoCount === 0;
+    this.btn.undo.textContent = this.history.undoCount ? `↶ undo (${this.history.undoCount})` : '↶ undo';
+    this.btn.paste.disabled = this.clip === null;
+  }
+
+  private bindShortcuts(): void {
+    // catch-all: whatever a panel control or a viewport drag changed gets recorded (the history ignores no-ops)
+    const commit = () => this.history.commit();
+    for (const ev of ['input', 'change', 'click']) this.shell.panel.addEventListener(ev, commit);
+    this.h.canvas.addEventListener('pointerup', commit);
+    document.addEventListener('keydown', (e) => {
+      if (!this.on || isTextEntry(e) || e.altKey || !(e.ctrlKey || e.metaKey)) return;
+      if (e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
+      else if (e.code === 'KeyY') { e.preventDefault(); this.redo(); }
+      else if (e.code === 'KeyC') { e.preventDefault(); this.copy(); }
+      else if (e.code === 'KeyV') { e.preventDefault(); this.paste(); }
+    });
+  }
   /** a light changed (trigger switch) */
   lightsChanged(): void { this.lights.lightsChanged(); }
 

@@ -6,8 +6,8 @@ import * as path from 'node:path';
 //   2. inside its own folder a module may use any of its own files
 //   3. `lara` imports nothing but `three`, so the folder can be lifted into another project
 const ALLOWED: Record<string, string[]> = {
-  lara: [], level: [], hud: [], triggers: ['lara'], input: ['lara'], render: ['lara', 'level'],
-  debug: ['lara', 'input'], editor: ['lara', 'level', 'triggers', 'input'],
+  lara: [], look: [], level: ['look'], hud: [], triggers: ['lara'], input: ['lara'], render: ['lara', 'level', 'look'],
+  debug: ['lara', 'input'], editor: ['lara', 'level', 'triggers', 'input', 'look'],
 };
 const EXTERNAL_OK = new Set(['three']);
 

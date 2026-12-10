@@ -3,15 +3,13 @@ precision highp float;
 // 3dcraft's dynamic_sky.gdshader, same maths and same parameters, drawn retro: the view direction is
 // snapped to chunky screen cells (uCell device px), then the result goes through the project's ACES
 // tonemap + exposure and is quantised to 5 bits per channel with an ordered 4x4 Bayer dither.
-//
-// CHANGE: added uWindSpeed (cloud drift multiplier). Needs uTime updated every frame from JS.
 
 uniform mat4 uInvProj;
 uniform mat3 uCamRot;
 uniform vec2 uRes;
 uniform float uCell;
 uniform float uTime;
-uniform float uWindSpeed;   // NEW: 1.0 = original speed, try 5.0-10.0 for visible drift
+uniform float uWindSpeed;   // cloud drift multiplier (1 = very slow, ~8 visible drift)
 uniform float uExposure;
 uniform vec3 uSunDir;
 uniform vec3 uSunTint;
@@ -75,7 +73,6 @@ void main(){
   vec3 moodySky=mix(overcastHorizon,overcastZenith,horizon);
   vec3 col=mix(clearSky,moodySky,clamp(mood*uMoodStr,0.0,1.0));
 
-  // CHANGED: wind scaled by uWindSpeed
   vec2 uv=d.xz/max(d.y+0.28,0.10);vec2 wind=vec2(uTime*0.006,uTime*0.0022)*uWindSpeed;
   float warp=fbm(uv*0.72*uScale+wind);float cloudField=fbm(uv*2.55*uScale+wind+vec2(warp*1.5,-warp*0.9));
   cloudField=cloudField*0.78+fbm(uv*6.1*uScale-wind*1.7)*0.22;

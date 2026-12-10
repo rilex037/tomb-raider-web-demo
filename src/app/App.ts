@@ -3,6 +3,7 @@ import { ChaseCamera, Hooks, LaraController, T, WadRig, applyTuning, type WadDat
 import { LevelRuntime, loadLevelFiles } from '@/modules/level';
 import { TriggerSystem, type TriggerDef } from '@/modules/triggers';
 import { Editor } from '@/modules/editor';
+import { look } from '@/modules/look';
 import { DebugSession } from '@/modules/debug';
 import { InputHandler, buildLaraInput, isTyping } from '@/modules/input';
 import { BlobShadow, CharacterLook, Stage, createObjectMaterial } from '@/modules/render';
@@ -72,6 +73,7 @@ export class App {
     this.respawnPoint.copy(this.level.spawn);
     this.lara.warp(this.level.spawn, 0);
     this.applyTriggers(null);
+    this.editor.resetHistory();
     document.addEventListener('keydown', this.onKey);
     void this.launch();
     this.animate();
@@ -105,6 +107,8 @@ export class App {
       onLightsEdited: () => this.level.resolveLights(),
       onTriggersEdited: () => persistTriggers(this.levelKey, this.triggers.defs),
       setSpawn: (p) => { this.level.spawn.copy(p); this.respawnPoint.copy(p); this.hud.toast('spawn set'); },
+      getSpawn: () => this.level.spawn.toArray() as [number, number, number],
+      restoreSpawn: (p) => { this.level.spawn.set(p[0], p[1], p[2]); this.respawnPoint.copy(this.level.spawn); },
       respawn: () => this.respawn(),
       flags: this.flags,
       setInputMode: (m) => { this.input.mode = m; },
@@ -157,6 +161,7 @@ export class App {
       this.enterLevel();
       this.applyTriggers(loaded.events as TriggerDef[] | null);
       this.lara.warp(this.level.spawn, 0); this.chase.snap();
+      this.editor.resetHistory();
     } catch (error) {
       this.editor.setStatus('load failed: ' + (error as Error).message);
       console.error(error);
@@ -172,6 +177,7 @@ export class App {
     this.triggers.set(c.triggers);
     this.lara.warp(this.level.spawn, 0);
     this.chase.snap(); this.chase.yaw = 0;
+    this.editor.resetHistory();
     this.editor.setStatus('test course loaded');
   }
 
@@ -217,7 +223,8 @@ export class App {
   private animate = (): void => {
     requestAnimationFrame(this.animate);
     this.update();
-    this.level.updateSky(this.stage.camera, this.stage.renderer, performance.now() / 1000);
+    this.stage.setRenderScale(look.settings.renderScale, look.settings.smoothUpscale);   // Look tab: internal resolution
+    this.level.updateSky(this.stage.camera, this.stage.renderer);
     this.stage.render();
   };
 

@@ -27,8 +27,7 @@
         0.85,
         1
       ],
-      "mul": 1.1,
-      "intensity": 1.6,
+      "intensity": 1.76,
       "range": 10,
       "cone": 36,
       "penumbra": 0.3,

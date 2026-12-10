@@ -61,9 +61,9 @@ export function buildCourse(): { level: LevelContent; triggers: TriggerDef[] } {
   m.regen();
 
   const lights: LightDef[] = [
-    { id: 'L1', type: 'point', pos: [-2, 6, 4], hue: [1, 0.9, 0.7], mul: 1.2, intensity: 1.6, range: 26, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
-    { id: 'L2', type: 'point', pos: [10, 6, 14], hue: [0.8, 0.9, 1], mul: 1.1, intensity: 1.4, range: 26, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
-    { id: 'L3', type: 'point', pos: [40, 8, 10], hue: [1, 0.95, 0.85], mul: 1.2, intensity: 1.8, range: 40, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
+    { id: 'L1', type: 'point', pos: [-2, 6, 4], hue: [1, 0.9, 0.7], intensity: 1.92, range: 26, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
+    { id: 'L2', type: 'point', pos: [10, 6, 14], hue: [0.8, 0.9, 1], intensity: 1.54, range: 26, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
+    { id: 'L3', type: 'point', pos: [40, 8, 10], hue: [1, 0.95, 0.85], intensity: 2.16, range: 40, cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5 },
   ];
 
   const T: TriggerDef[] = [];

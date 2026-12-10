@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { look } from '@/modules/look';
 import objectVertexShader from '@/modules/render/shaders/lara.vert.glsl?raw';
 import objectFragmentShader from '@/modules/render/shaders/lara.frag.glsl?raw';
 
@@ -11,6 +12,7 @@ export function createObjectMaterial(baseTexture: THREE.Texture, source?: THREE.
   const cutout = source && source.alphaTest > 0 ? source.alphaTest : 0;
   return new THREE.ShaderMaterial({
     uniforms: {
+      ...look.uniforms,     // shared look settings (light curve, colour depth, fog) — same object as the level shader
       baseTexture: { value: baseTexture },
       baseColor: { value: new THREE.Color(0xffffff) },
       lightColor: { value: new THREE.Vector3(1, 1, 1) },

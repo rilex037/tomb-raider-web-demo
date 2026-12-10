@@ -107,8 +107,8 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
     } else if (kind === 3) {                     // light
       const spot = r.u8() === 1;
       const hue: [number, number, number] = [r.u8() / 255, r.u8() / 255, r.u8() / 255];
-      const mul = r.f32();
-      const intensity = r.f32();
+      const mul = r.f32();                 // 3dcraft's HDR multiplier: always multiplied into the intensity, so folded in
+      const intensity = r.f32() * mul;
       const range = r.f32();
       const cone = r.f32();
       const penumbra = r.f32();
@@ -118,7 +118,7 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
         id: 'L' + (++lightSeq),
         type: spot ? 'spot' : 'point',
         pos: [pos.x, pos.y, pos.z],
-        hue, mul, intensity, range, cone, penumbra,
+        hue, intensity, range, cone, penumbra,
         yaw: 0, pitch: spot ? -90 : 0,           // spots default to pointing straight down
         shadows: true,                           // occluded by default (can be turned off per light in the editor)
         beam, beamI,

@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tools test",
     "lint:fix": "eslint src tools test --fix",
-    "test": "tsx --import ./tools/glsl-hook.mjs test/replay.test.ts",
+    "test": "tsx --import ./tools/glsl-hook.mjs test/replay.test.ts && tsx --import ./tools/glsl-hook.mjs test/editor.test.ts",
     "test:update": "tsx --import ./tools/glsl-hook.mjs test/replay.test.ts --update",
     "replay": "tsx --import ./tools/glsl-hook.mjs tools/headless/replay-cli.ts",
     "check:deps": "tsx tools/check-deps.ts",

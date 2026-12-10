@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { look } from '@/modules/look';
 import { FACE_CORNERS, type PolyModel } from '@/modules/level/poly';
 import type { LevelTransform } from '@/modules/level/lightsolve';
 import blockVertexShader from '@/modules/level/shaders/block.vert.glsl?raw';
@@ -25,12 +26,8 @@ export interface LevelMesh {
 
 const MAX_SLOTS = 6;
 const PT = 64;
-export const DITHER_CELLS_PER_METRE = 16;
-// How much each dither cell (all surfaces) is averaged over the texture area it covers.
-// 0 = one raw texel per cell (sharp, noisy with detailed textures), 1 = full average (soft/muddy).
-// The original demo's grass/wall textures are 222/256px and already smooth, so it reads subtle at 0;
-// the 512px project textures need some softening to match.
-export const FLOOR_SOFTNESS = 0.5;   // original demo shading: world-space dither grid
+// Texture cell size (cells per metre) and how much each cell averages the texture under it (softness) are
+// live settings of the look module (shared uniforms uCellsPerMetre / uSoft); defaults 16 and 0.5 are the original look.
 
 function buildMaskAtlas(model: PolyModel): { tex: THREE.DataTexture; index: Map<string, number>; perRow: number; w: number; h: number } {
   const keys = [...model.tiles.keys()];
@@ -137,8 +134,7 @@ const COL_AXIS = [1, 0, 2, 2, 2, 1];
   const uniforms: Record<string, THREE.IUniform> = {
     uTint: { value: new THREE.Color(154 / 255, 160 / 255, 166 / 255) },
     uTile: { value: model.uvTile / xf.blockSize },          // 3dcraft tile param is per block
-    uCellsPerRepeat: { value: DITHER_CELLS_PER_METRE / Math.max(1e-6, model.uvTile / xf.blockSize) },   // cells per repeat, so the world grid stays at 16 cells/m (as originally)
-    uSoft: { value: FLOOR_SOFTNESS },
+    ...look.uniforms,                                        // cell size, softness, light curve, colour depth, fog (shared)
     uMask: { value: atlas.tex },
     uMaskAtlas: { value: new THREE.Vector3(atlas.perRow, atlas.w, atlas.h) },
   };

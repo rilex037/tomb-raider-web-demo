@@ -18,8 +18,10 @@ export interface TriggerEditorHost {
 interface Visual { g: THREE.Group; fill: THREE.Mesh; edges: THREE.LineSegments; }
 interface Drag { id: string; handle: number; startPos: THREE.Vector3; startS: number; startHit: THREE.Vector3; }
 
-/** The Triggers tab: trigger boxes in the 3D view (select, move), the trigger list and the properties panel. */
+/** The Triggers tab: trigger boxes in the 3D view (select, move; Shift+drag clones), the trigger list and the properties panel. */
 export class TriggerEditor {
+  readonly kind = 'trigger' as const;
+  readonly tab = 'Triggers';
   private pane = el('div');
   private list = el('div');
   private props = el('div');
@@ -47,6 +49,49 @@ export class TriggerEditor {
       if ((e.code === 'Delete' || e.code === 'Backspace') && this.selected) { h.triggers.remove(this.selected); this.select(null); h.changed(); }
       if (e.code === 'Escape') this.select(null);
     });
+    this.sync(); this.renderList(); this.renderProps();
+  }
+
+  // ---------- copy / paste / clone (global editor shortcuts, Shift+drag) ----------
+  hasSelection(): boolean { return this.sel() !== undefined; }
+
+  /** the selected trigger as JSON (every property), or null */
+  copySelection(): string | null { const d = this.sel(); return d ? JSON.stringify(d) : null; }
+
+  /** add a copy of a copied trigger, standing at the view point (height kept unless that is far from the surface in view) */
+  pasteAt(json: string, at: THREE.Vector3): TriggerDef {
+    const src = JSON.parse(json) as TriggerDef;
+    const d = this.copyOf(src);
+    let x = at.x;
+    const y = Math.abs(src.pos[1] - at.y) > 4 ? at.y - 0.3 + src.size[1] / 2 : src.pos[1];
+    while (this.h.triggers.defs.some((o) => Math.abs(o.pos[0] - x) < 0.05 && Math.abs(o.pos[1] - y) < 0.05 && Math.abs(o.pos[2] - at.z) < 0.05)) x += Math.max(0.5, src.size[0]);
+    d.pos = [x, y, at.z];
+    this.h.triggers.add(d); this.select(d.id); this.h.changed();
+    this.h.shell.setStatus(`pasted ${d.name}`);
+    return d;
+  }
+
+  /** duplicate the selected trigger in place and select the copy (Shift+drag moves it) */
+  cloneSelected(): TriggerDef | null {
+    const src = this.sel();
+    if (!src) return null;
+    const d = this.copyOf(src);
+    this.h.triggers.add(d); this.select(d.id); this.h.changed();
+    this.h.shell.setStatus(`cloned ${d.name}`);
+    return d;
+  }
+
+  /** deep copy with a fresh id and a "copy" name; nothing is left out (kind, size, mode, target, zone flags, launch …) */
+  private copyOf(src: TriggerDef): TriggerDef {
+    const d = JSON.parse(JSON.stringify(src)) as TriggerDef;
+    d.id = this.h.triggers.nextId();
+    d.name = src.name.replace(/ copy( \d+)?$/, '') + ' copy';
+    return d;
+  }
+
+  /** redraw everything from the trigger set (after undo / redo replaced it) */
+  refresh(): void {
+    if (this.selected && !this.sel()) this.selected = null;
     this.sync(); this.renderList(); this.renderProps();
   }
 
@@ -103,7 +148,7 @@ export class TriggerEditor {
     cv.addEventListener('pointerdown', (e) => {
       if (!this.mode || !this.active || e.button !== 0 || e.altKey) return;
       const { ro, rd } = rayOf(e);
-      const d = this.sel();
+      let d = this.sel();
       if (d) {
         const P = new THREE.Vector3(...d.pos);
         this.manip.place(P);
@@ -111,6 +156,7 @@ export class TriggerEditor {
         if (hnd >= 0) {
           const start = this.manip.beginDrag(hnd, ro, rd, P);
           if (!start) return;
+          if (e.shiftKey) d = this.cloneSelected() ?? d;   // Shift+drag = copy: the clone (every property) is what moves
           this.hot = hnd; this.manip.setHot(hnd);
           this.drag = { id: d.id, handle: hnd, startPos: P.clone(), ...start };
           try { cv.setPointerCapture(e.pointerId); } catch { /* best effort */ }
@@ -137,7 +183,7 @@ export class TriggerEditor {
     const d = this.sel(); if (!d) return;
     const delta = this.manip.dragDelta(drag.handle, ro, rd, drag.startS, drag.startHit, drag.startPos);
     const np = drag.startPos.clone().add(delta);
-    if (e.shiftKey !== this.snap) {            // snap on by default (0.25 m); Shift inverts
+    if ((e.ctrlKey || e.metaKey) !== this.snap) {   // snap on by default (0.25 m); Ctrl inverts
       for (let i = 0; i < 3; i++) {
         if (Math.abs(delta.getComponent(i)) > 1e-6) np.setComponent(i, Math.round(np.getComponent(i) / 0.25) * 0.25);
         else np.setComponent(i, drag.startPos.getComponent(i));

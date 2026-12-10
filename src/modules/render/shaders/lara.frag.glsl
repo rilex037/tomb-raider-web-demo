@@ -11,6 +11,8 @@ uniform vec2 textureResolution;
 uniform float alphaCutoff;
 uniform float texelCenter;      // 1 = sample the middle of each quantised texel (no bleeding from neighbours)
 varying vec2 vUv;
+varying vec3 vWorldPos;
+#include <lara_look>
 #ifdef SHADE_NORMAL
 uniform vec3 lightDirView;      // Lara only: direction to the dominant light, view space
 uniform float shadeAmount;
@@ -25,12 +27,13 @@ void main() {
   vec4 tex = texture2D(baseTexture, ditheredUV);
   if (tex.a < alphaCutoff) discard;
   vec3 light = lightColor;
+#ifdef USE_COLOR
+  light *= vLit;
+#endif
+  light = lookLight(light);                                          // the shared light curve (gamma / bands / gain)
 #ifdef SHADE_NORMAL
   float ndl = dot(normalize(vN), lightDirView) * 0.5 + 0.5;       // half-lambert: TR's gouraud-lit look, no pitch-black side
   light *= (1.0 - shadeAmount) + shadeAmount * 1.35 * ndl;
 #endif
-#ifdef USE_COLOR
-  light *= vLit;
-#endif
-  gl_FragColor = vec4(tex.rgb * light * baseColor, 1.0);
+  gl_FragColor = vec4(lookPost(tex.rgb * light * baseColor, length(vWorldPos - cameraPosition)), 1.0);
 }

@@ -6,7 +6,8 @@ import type { PolyModel } from '@/modules/level/poly';
 // 1996 engine ran, recomputed live whenever a light moves or a property changes.
 //   * falloff is linear: full intensity at the bulb, zero at the radius ("the gradient")
 //   * spots: inner cone full, fading to the outer cone (TR4 spot lights)
-//   * values start at the level ambient and sum, clamped to full bright
+//   * overlapping lights do NOT pile up: they combine with `blend` (default max = the brightest one wins, so two
+//     lights side by side never blow out); the level ambient is added on top, clamped to full bright
 //   * occlusion is optional per light (the block grid makes a free voxel raycast); classic TR
 //     had no shadows at all, so it defaults to off for imported lights
 // Nothing here is a three.js light: the result is a vertex colour attribute, so the light
@@ -17,7 +18,6 @@ export interface LightDef {
   type: 'point' | 'spot';
   pos: [number, number, number];   // world metres
   hue: [number, number, number];   // 0..1 colour
-  mul: number;                    // HDR multiplier (picker "I"), hue*mul = emitted colour
   intensity: number;
   range: number;                  // world metres, falloff reaches zero here
   cone: number;                   // degrees, outer cone (spots)
@@ -30,6 +30,41 @@ export interface LightDef {
 }
 
 export interface LevelTransform { origin: THREE.Vector3; blockSize: number; }
+
+export type LightBlend = 'max' | 'screen' | 'add';
+
+/** Combines the contributions of overlapping lights (no allocation: one instance is reused per solve). */
+class Accum {
+  r = 0; g = 0; b = 0;
+  private mode: LightBlend;
+  constructor(mode: LightBlend) { this.mode = mode; this.reset(); }
+  reset(): void { const z = this.mode === 'screen' ? 1 : 0; this.r = z; this.g = z; this.b = z; }
+  add(r: number, g: number, b: number): void {
+    if (this.mode === 'add') { this.r += r; this.g += g; this.b += b; return; }
+    r = Math.min(1, r); g = Math.min(1, g); b = Math.min(1, b);
+    if (this.mode === 'max') { if (r > this.r) this.r = r; if (g > this.g) this.g = g; if (b > this.b) this.b = b; }
+    else { this.r *= 1 - r; this.g *= 1 - g; this.b *= 1 - b; }   // screen, kept as the running product of (1 - c)
+  }
+  /** ambient + combined lights, clamped to full bright */
+  out(ambient: number, o: Float32Array | number[], i: number): void {
+    const s = this.mode === 'screen';
+    o[i] = Math.min(1, ambient + (s ? 1 - this.r : this.r));
+    o[i + 1] = Math.min(1, ambient + (s ? 1 - this.g : this.g));
+    o[i + 2] = Math.min(1, ambient + (s ? 1 - this.b : this.b));
+  }
+}
+
+/**
+ * Accepts a light from any source (project file, level.json, older saves) and returns a clean LightDef.
+ * Older files carried an HDR multiplier `mul`; it was always just multiplied into the intensity, so it is folded in.
+ */
+export function normalizeLight(raw: unknown): LightDef {
+  const o = { ...(raw as Record<string, unknown>) };
+  const mul = typeof o.mul === 'number' && Number.isFinite(o.mul) ? o.mul : 1;
+  delete o.mul;
+  if (mul !== 1 && typeof o.intensity === 'number') o.intensity = +(o.intensity * mul).toFixed(4);
+  return o as unknown as LightDef;
+}
 
 /** TR gradient falloff: full at 0, linear to zero at range. */
 function falloff(d: number, range: number): number {
@@ -87,7 +122,7 @@ function occluded(model: PolyModel, corner: THREE.Vector3, light: THREE.Vector3)
  * Solve every surface corner (returns colours, 3 floats per corner, block-unit corner list of
  * the PolyModel's regenerated data). Runs in world metres via the transform.
  */
-export function solve(model: PolyModel, lights: LightDef[], ambient: number, xf: LevelTransform): Float32Array {
+export function solve(model: PolyModel, lights: LightDef[], ambient: number, xf: LevelTransform, blend: LightBlend = 'max'): Float32Array {
   const data = model.data;
   const out = new Float32Array(data.verts.length * 3);
   // block-unit light positions + precomputed direction cones
@@ -96,9 +131,11 @@ export function solve(model: PolyModel, lights: LightDef[], ambient: number, xf:
     return { l, p, dir: l.type === 'spot' ? spotDir(l, new THREE.Vector3()) : null };
   });
   const toLight = new THREE.Vector3();
+  const negDir = new THREE.Vector3();
+  const acc = new Accum(blend);
   for (let i = 0; i < data.verts.length; i++) {
     const v = data.verts[i];
-    let r = ambient, g = ambient, b = ambient;
+    acc.reset();
     for (const e of lb) {
       const l = e.l;
       const d = v.distanceTo(e.p);
@@ -106,17 +143,13 @@ export function solve(model: PolyModel, lights: LightDef[], ambient: number, xf:
       if (f <= 0) continue;
       if (e.dir) {
         toLight.copy(e.p).sub(v).normalize();
-        f *= coneFactor(e.dir.clone().negate(), toLight, l.cone, l.penumbra);
+        f *= coneFactor(negDir.copy(e.dir).negate(), toLight, l.cone, l.penumbra);
         if (f <= 0) continue;
       }
       if (l.shadows && occluded(model, v, e.p)) continue;
-      r += f * l.hue[0] * l.mul;
-      g += f * l.hue[1] * l.mul;
-      b += f * l.hue[2] * l.mul;
+      acc.add(f * l.hue[0], f * l.hue[1], f * l.hue[2]);
     }
-    out[i * 3] = Math.min(1, r);
-    out[i * 3 + 1] = Math.min(1, g);
-    out[i * 3 + 2] = Math.min(1, b);
+    acc.out(ambient, out, i * 3);
   }
   return out;
 }
@@ -128,16 +161,17 @@ export function solve(model: PolyModel, lights: LightDef[], ambient: number, xf:
 export function lightAt(
   pos: THREE.Vector3, lights: LightDef[], ambient: number,
   occ?: { model: PolyModel; xf: LevelTransform; half: number },
+  blend: LightBlend = 'max',
 ): [number, number, number] {
-  let r = ambient, g = ambient, b = ambient;
-  const toLight = new THREE.Vector3();
+  const acc = new Accum(blend);
+  const toLight = new THREE.Vector3(), dir = new THREE.Vector3();
   const pt = new THREE.Vector3(), lp = new THREE.Vector3();
   for (const l of lights) {
     const d = Math.hypot(pos.x - l.pos[0], pos.y - l.pos[1], pos.z - l.pos[2]);
     let f = falloff(d, l.range) * l.intensity;
     if (f <= 0) continue;
     if (l.type === 'spot') {
-      const dir = spotDir(l, new THREE.Vector3());
+      spotDir(l, dir);
       toLight.set(pos.x - l.pos[0], pos.y - l.pos[1], pos.z - l.pos[2]).normalize();
       f *= coneFactor(dir, toLight, l.cone, l.penumbra);
       if (f <= 0) continue;
@@ -152,9 +186,9 @@ export function lightAt(
       f *= vis / 3;
       if (f <= 0) continue;
     }
-    r += f * l.hue[0] * l.mul;
-    g += f * l.hue[1] * l.mul;
-    b += f * l.hue[2] * l.mul;
+    acc.add(f * l.hue[0], f * l.hue[1], f * l.hue[2]);
   }
-  return [Math.min(1, r), Math.min(1, g), Math.min(1, b)];
+  const o: [number, number, number] = [0, 0, 0];
+  acc.out(ambient, o, 0);
+  return o;
 }

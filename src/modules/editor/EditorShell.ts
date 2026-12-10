@@ -13,6 +13,8 @@ export class EditorShell {
   readonly panel = el('div');
   /** where non-default panes live */
   readonly extra = el('div');
+  /** undo / redo / copy / paste buttons (filled by the Editor) */
+  readonly toolbar = el('div', 'bar');
   private tabBar = el('div', 'tabs');
   private tabs: Array<{ name: string; btn: HTMLButtonElement; pane: HTMLElement; cb?: (on: boolean) => void }> = [];
   private statusEl = el('div');
@@ -26,7 +28,7 @@ export class EditorShell {
     document.body.appendChild(this.panel);
     this.statusEl.id = 'lr-status'; this.statusEl.style.display = 'none';
     document.body.appendChild(this.statusEl);
-    this.panel.append(this.tabBar, this.extra);
+    this.panel.append(this.toolbar, this.tabBar, this.extra);
     this.panel.append(this.buildFooter(host));
   }
 

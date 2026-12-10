@@ -45,8 +45,7 @@ export class LightGizmos {
   }
 
   private update(l: LightDef, g: Gizmo, selected: string | null): void {
-    const m = Math.max(1, l.mul);
-    const r = Math.min(1, l.hue[0] * m), gr = Math.min(1, l.hue[1] * m), b = Math.min(1, l.hue[2] * m);
+    const r = l.hue[0], gr = l.hue[1], b = l.hue[2];
     g.group.position.set(l.pos[0], l.pos[1], l.pos[2]);
     g.group.visible = this.visible;
     (g.bulb.material as THREE.MeshBasicMaterial).color.setRGB(r, gr, b);

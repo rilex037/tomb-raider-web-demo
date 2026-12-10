@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { look } from '@/modules/look';
 import { buildLevelMesh, type LevelMesh } from '@/modules/level/levelmesh';
-import { solve, lightAt, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
+import { solve, lightAt, normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
 import { PolyModel } from '@/modules/level/poly';
 import { Sky } from '@/modules/level/sky';
 import { CollisionWorld } from '@/modules/level/collision/CollisionWorld';
@@ -60,7 +61,7 @@ export class LevelRuntime {
   /** replace the whole level. Returns the names of props that failed to load. */
   async apply(c: LevelContent): Promise<string[]> {
     this.model = c.model; this.xf = c.xf; this.materials = c.materials;
-    this.lights = c.lights;
+    this.lights = c.lights.map(normalizeLight);
     if (c.ambient !== null) this.ambient = c.ambient;
     this.sky.setDef(c.sky, this.scene);
     this.rebuildMesh();   // collision triangles must exist before the spawn lookup
@@ -80,8 +81,9 @@ export class LevelRuntime {
     this.solveTimer = window.setTimeout(() => {
       this.solveTimer = null;
       if (!this.mesh) return;
-      this.mesh.applyLight(solve(this.model, this.lights, this.ambient, this.xf));
-      this.props.relight(this.model, this.xf, this.lights, this.ambient);
+      const blend = look.settings.lightBlend;   // how overlapping lights combine (Look tab)
+      this.mesh.applyLight(solve(this.model, this.lights, this.ambient, this.xf, blend));
+      this.props.relight(this.model, this.xf, this.lights, this.ambient, blend);
     }, delay);
   }
 
@@ -99,7 +101,7 @@ export class LevelRuntime {
 
   /** solved light at a point (the same maths as the vertex solve) */
   lightAt(p: THREE.Vector3, half = 0.7): [number, number, number] {
-    return lightAt(p, this.lights, this.ambient, { model: this.model, xf: this.xf, half });
+    return lightAt(p, this.lights, this.ambient, { model: this.model, xf: this.xf, half }, look.settings.lightBlend);
   }
 
   // ---------- queries ----------
@@ -124,8 +126,8 @@ export class LevelRuntime {
   }
 
   /** advance the sky */
-  updateSky(camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer, seconds: number): void {
-    this.sky.update(camera, renderer, this.scene, seconds);
+  updateSky(camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer): void {
+    this.sky.update(camera, renderer, this.scene);
   }
 
   // ---------- internals ----------
