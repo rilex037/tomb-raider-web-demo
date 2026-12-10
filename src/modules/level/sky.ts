@@ -6,6 +6,9 @@ import skyFrag from '@/modules/level/shaders/sky.frag.glsl?raw';
 // retro — chunky screen cells, ACES + exposure like the editor, ordered-dither 5-bit colour.
 // Values come from the project: global sun switch + time of day + exposure + fog, and the ATM1
 // trailer text ("cloud_cover=0.78, clear_tint=…").
+//
+// CHANGES: cloudWind in SkyDef (default 8), cloud_wind key in applyAtmo, uWindSpeed uniform,
+// and uTime now driven by performance.now() so clouds drift in every mode.
 
 export type RGB = [number, number, number];
 export interface SkyDef {
@@ -16,6 +19,7 @@ export interface SkyDef {
   bg: RGB;               // 0..1, sRGB
   cloudCover: number; skyMood: number; cloudScale: number; cloudContrast: number;
   clearBlue: number; moodStrength: number; cloudBrightness: number;
+  cloudWind: number;     // cloud drift speed multiplier, 1 = original (very slow)
   clearTint: RGB; overcastTint: RGB; cloudLight: RGB; cloudShadow: RGB;
 }
 
@@ -23,7 +27,7 @@ export function defaultSky(): SkyDef {
   return {
     sunOn: true, sunTime: 12, exposure: 1, haze: 0, bg: [0.1, 0.1, 0.12],
     cloudCover: 0.78, skyMood: 0.78, cloudScale: 1, cloudContrast: 1,
-    clearBlue: 1, moodStrength: 1, cloudBrightness: 1,
+    clearBlue: 1, moodStrength: 1, cloudBrightness: 1, cloudWind: 8,
     clearTint: [0.68, 0.82, 1.0], overcastTint: [0.58, 0.64, 0.48],
     cloudLight: [0.80, 0.84, 0.78], cloudShadow: [0.40, 0.45, 0.36],
   };
@@ -51,6 +55,7 @@ export function applyAtmo(def: SkyDef, text: string): void {
       case 'clear_blue': if (!isNaN(f)) def.clearBlue = clamp(f, 0.2, 1.8); break;
       case 'mood_strength': if (!isNaN(f)) def.moodStrength = clamp(f, 0, 1.5); break;
       case 'cloud_brightness': if (!isNaN(f)) def.cloudBrightness = clamp(f, 0.3, 1.8); break;
+      case 'cloud_wind': if (!isNaN(f)) def.cloudWind = clamp(f, 0, 40); break;
       case 'clear_tint': { const c = hexRgb(v); if (c) def.clearTint = c; break; }
       case 'overcast_tint': { const c = hexRgb(v); if (c) def.overcastTint = c; break; }
       case 'cloud_light': { const c = hexRgb(v); if (c) def.cloudLight = c; break; }
@@ -95,7 +100,7 @@ export class Sky {
       depthWrite: false, depthTest: true, side: THREE.DoubleSide,
       uniforms: {
         uInvProj: { value: new THREE.Matrix4() }, uCamRot: { value: this.rot }, uRes: { value: this.res },
-        uCell: { value: 2 }, uTime: { value: 0 }, uExposure: { value: 1 },
+        uCell: { value: 2 }, uTime: { value: 0 }, uWindSpeed: { value: 8 }, uExposure: { value: 1 },
         uSunDir: v3(), uSunTint: v3(), uDay: { value: 1 },
         uCover: { value: 0.78 }, uMood: { value: 0.78 }, uScale: { value: 1 }, uContrast: { value: 1 },
         uBlue: { value: 1 }, uMoodStr: { value: 1 }, uBright: { value: 1 }, uHaze: { value: 0 },
@@ -112,7 +117,7 @@ export class Sky {
     if (!def) { this.mesh.visible = false; scene.background = null; }
   }
 
-  update(camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer, scene: THREE.Scene, seconds: number): void {
+  update(camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer, scene: THREE.Scene, _seconds: number): void {
     const d = this.def;
     if (!d) return;
     if (!d.sunOn) {   // sun off in 3dcraft: no sky shader, plain background colour
@@ -125,7 +130,9 @@ export class Sky {
     const u = this.mat.uniforms;
     renderer.getDrawingBufferSize(this.res);
     u.uCell.value = Math.max(1, Math.round(2 * renderer.getPixelRatio()));   // 2 CSS px chunks
-    u.uTime.value = seconds; u.uExposure.value = d.exposure;
+    u.uTime.value = performance.now() / 1000;   // own clock: clouds drift in every mode, independent of the caller's time
+    u.uWindSpeed.value = d.cloudWind;
+    u.uExposure.value = d.exposure;
     (u.uInvProj.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
     this.rot.setFromMatrix4(camera.matrixWorld);
     const s = sunAt(d.sunTime);
