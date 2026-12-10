@@ -1,0 +1,200 @@
+import * as THREE from 'three';
+import { KIND_COLOR, defaultTrigger, type TriggerDef, type TriggerSystem } from '@/modules/triggers';
+import { TranslateGizmo } from '@/modules/editor/gizmo/TranslateGizmo';
+import { el, isTyping } from '@/modules/editor/ui/dom';
+import { TRIGGER_KINDS, renderTriggerProps, syncPositionInputs } from '@/modules/editor/triggers/TriggerProps';
+import type { EditorShell } from '@/modules/editor/EditorShell';
+
+export interface TriggerEditorHost {
+  scene: THREE.Scene; camera: THREE.PerspectiveCamera; canvas: HTMLCanvasElement;
+  shell: EditorShell;
+  triggers: TriggerSystem;
+  getViewPoint(): THREE.Vector3;               // surface in the middle of the view
+  getLightIds(): string[];
+  changed(): void;                              // persist
+  flags: { showBoxes: boolean };
+}
+
+interface Visual { g: THREE.Group; fill: THREE.Mesh; edges: THREE.LineSegments; }
+interface Drag { id: string; handle: number; startPos: THREE.Vector3; startS: number; startHit: THREE.Vector3; }
+
+/** The Triggers tab: trigger boxes in the 3D view (select, move), the trigger list and the properties panel. */
+export class TriggerEditor {
+  private pane = el('div');
+  private list = el('div');
+  private props = el('div');
+  private selected: string | null = null;
+  private visuals = new Map<string, Visual>();
+  private root = new THREE.Group();
+  private manip: TranslateGizmo;
+  private hot = -1;
+  private drag: Drag | null = null;
+  private ray = new THREE.Raycaster();
+  private mode = false;
+  private active = false;
+  private snap = true;
+
+  constructor(private h: TriggerEditorHost) {
+    h.scene.add(this.root);
+    this.manip = new TranslateGizmo(h.camera, h.scene);
+    this.manip.group.visible = false;
+    h.triggers.changed = () => { this.sync(); this.renderList(); };
+    this.buildPane();
+    h.shell.addTab('Triggers', this.pane, (on) => { this.active = on; this.manip.group.visible = false; });
+    this.bindPointer();
+    document.addEventListener('keydown', (e) => {
+      if (!this.mode || !this.active || isTyping(e)) return;
+      if ((e.code === 'Delete' || e.code === 'Backspace') && this.selected) { h.triggers.remove(this.selected); this.select(null); h.changed(); }
+      if (e.code === 'Escape') this.select(null);
+    });
+    this.sync(); this.renderList(); this.renderProps();
+  }
+
+  get selectedId(): string | null { return this.selected; }
+  selectedPos(): THREE.Vector3 | null { const d = this.sel(); return d ? new THREE.Vector3(...d.pos) : null; }
+  private sel(): TriggerDef | undefined { return this.h.triggers.defs.find((d) => d.id === this.selected); }
+
+  setMode(on: boolean): void { this.mode = on; this.applyVisibility(); if (!on) { this.drag = null; this.manip.group.visible = false; } }
+  applyVisibility(): void { this.root.visible = this.mode || this.h.flags.showBoxes; }
+
+  select(id: string | null): void { this.selected = id; this.sync(); this.renderList(); this.renderProps(); }
+
+  // ---------- 3D boxes ----------
+  /** rebuild / restyle the boxes after the trigger set changed */
+  sync(): void {
+    const defs = this.h.triggers.defs;
+    for (const [id, v] of this.visuals) if (!defs.some((d) => d.id === id)) { this.root.remove(v.g); v.fill.geometry.dispose(); v.edges.geometry.dispose(); this.visuals.delete(id); }
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    for (const d of defs) {
+      let v = this.visuals.get(d.id);
+      if (!v) {
+        const g = new THREE.Group();
+        const fill = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: KIND_COLOR[d.kind], transparent: true, opacity: 0.12, depthWrite: false }));
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: KIND_COLOR[d.kind], depthTest: false, transparent: true }));
+        edges.renderOrder = 10;
+        fill.userData.trigId = d.id;
+        g.add(fill, edges); this.root.add(g);
+        v = { g, fill, edges }; this.visuals.set(d.id, v);
+      }
+      const col = KIND_COLOR[d.kind];
+      (v.fill.material as THREE.MeshBasicMaterial).color.setHex(col);
+      (v.edges.material as THREE.LineBasicMaterial).color.setHex(col);
+      (v.fill.material as THREE.MeshBasicMaterial).opacity = d.id === this.selected ? 0.25 : d.enabled ? 0.1 : 0.03;
+      v.g.position.set(...d.pos); v.g.scale.set(...d.size);
+    }
+    this.applyVisibility();
+  }
+
+  frameUpdate(): void {
+    const d = this.sel();
+    this.manip.group.visible = this.mode && this.active && !!d;
+    if (d && this.mode && this.active) this.manip.place(new THREE.Vector3(...d.pos));
+    for (const [id, v] of this.visuals) { const d2 = this.h.triggers.defs.find((x) => x.id === id); if (d2) { v.g.position.set(...d2.pos); v.g.scale.set(...d2.size); } }
+  }
+
+  // ---------- pointer ----------
+  private bindPointer(): void {
+    const cv = this.h.canvas;
+    const rayOf = (e: PointerEvent) => {
+      const r = cv.getBoundingClientRect();
+      this.ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.h.camera);
+      return { ro: this.ray.ray.origin.clone(), rd: this.ray.ray.direction.clone() };
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      if (!this.mode || !this.active || e.button !== 0 || e.altKey) return;
+      const { ro, rd } = rayOf(e);
+      const d = this.sel();
+      if (d) {
+        const P = new THREE.Vector3(...d.pos);
+        this.manip.place(P);
+        const hnd = this.manip.pick(ro, rd);
+        if (hnd >= 0) {
+          const start = this.manip.beginDrag(hnd, ro, rd, P);
+          if (!start) return;
+          this.hot = hnd; this.manip.setHot(hnd);
+          this.drag = { id: d.id, handle: hnd, startPos: P.clone(), ...start };
+          try { cv.setPointerCapture(e.pointerId); } catch { /* best effort */ }
+          e.stopPropagation();
+          return;
+        }
+      }
+      const hits = this.ray.intersectObjects([...this.visuals.values()].map((v) => v.fill), false);
+      this.select(hits.length ? (hits[0].object.userData.trigId as string) : null);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!this.mode || !this.active) return;
+      const { ro, rd } = rayOf(e);
+      if (this.drag) { this.dragTo(e, ro, rd); return; }
+      const hnd = this.sel() ? this.manip.pick(ro, rd) : -1;
+      if (hnd !== this.hot) { this.hot = hnd; this.manip.setHot(hnd); }
+    });
+    const end = () => { this.drag = null; this.hot = -1; this.manip.setHot(-1); };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  }
+
+  private dragTo(e: PointerEvent, ro: THREE.Vector3, rd: THREE.Vector3): void {
+    const drag = this.drag!;
+    const d = this.sel(); if (!d) return;
+    const delta = this.manip.dragDelta(drag.handle, ro, rd, drag.startS, drag.startHit, drag.startPos);
+    const np = drag.startPos.clone().add(delta);
+    if (e.shiftKey !== this.snap) {            // snap on by default (0.25 m); Shift inverts
+      for (let i = 0; i < 3; i++) {
+        if (Math.abs(delta.getComponent(i)) > 1e-6) np.setComponent(i, Math.round(np.getComponent(i) / 0.25) * 0.25);
+        else np.setComponent(i, drag.startPos.getComponent(i));
+      }
+    }
+    d.pos = [np.x, np.y, np.z];
+    this.h.changed(); syncPositionInputs(this.props, d);
+  }
+
+  // ---------- panel ----------
+  private buildPane(): void {
+    this.pane.append(el('h3', '', 'Add trigger (at view centre)'));
+    const grid = el('div', 'row'); grid.style.flexWrap = 'wrap';
+    for (const k of TRIGGER_KINDS) {
+      const b = el('button', '', k); b.style.borderColor = '#' + KIND_COLOR[k].toString(16).padStart(6, '0');
+      b.addEventListener('click', () => {
+        const d = defaultTrigger(k, this.h.triggers.nextId(), this.h.getViewPoint());
+        this.h.triggers.add(d); this.select(d.id); this.h.changed();
+      });
+      grid.append(b);
+    }
+    this.pane.append(grid, el('h3', '', 'Triggers'), this.list, el('h3', '', 'Properties'), this.props);
+    const sn = el('div', 'row'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = true;
+    cb.addEventListener('change', () => { this.snap = cb.checked; });
+    sn.append(el('label', '', 'snap 0.25 m'), cb); this.pane.append(sn);
+    const sb = el('div', 'row'); const cb2 = el('input'); cb2.type = 'checkbox'; cb2.checked = this.h.flags.showBoxes;
+    cb2.addEventListener('change', () => { this.h.flags.showBoxes = cb2.checked; this.applyVisibility(); });
+    sb.append(el('label', '', 'boxes in play'), cb2); this.pane.append(sb);
+    this.pane.append(el('div', 'hint', 'Boxes watch Lara\'s body centre. Hooks: app.hooks.on("trigger", e => …) or on("<your hook name>", …)'));
+  }
+
+  private renderList(): void {
+    this.list.textContent = '';
+    for (const d of this.h.triggers.defs) {
+      const row = el('div', 'lrow' + (d.id === this.selected ? ' sel' : ''));
+      const dot = el('span', 'dot'); dot.style.background = '#' + KIND_COLOR[d.kind].toString(16).padStart(6, '0');
+      const del = el('button', 'del', '×');
+      del.addEventListener('click', (e) => { e.stopPropagation(); this.h.triggers.remove(d.id); if (this.selected === d.id) this.select(null); this.h.changed(); });
+      row.append(dot, el('span', 'nm', d.name + (d.enabled ? '' : ' (off)')), del);
+      row.addEventListener('click', () => this.select(d.id));
+      this.list.append(row);
+    }
+    if (!this.h.triggers.defs.length) this.list.append(el('div', 'hint', 'none yet'));
+  }
+
+  private renderProps(): void {
+    renderTriggerProps(this.props, this.sel(), {
+      getViewPoint: () => this.h.getViewPoint(),
+      getLightIds: () => this.h.getLightIds(),
+      changed: () => this.h.changed(),
+      refresh: () => { this.sync(); this.renderList(); this.renderProps(); },
+      restyle: () => { this.sync(); this.renderList(); },
+      duplicate: (d) => {
+        const c: TriggerDef = JSON.parse(JSON.stringify(d)); c.id = this.h.triggers.nextId(); c.name = d.name + ' copy'; c.pos[0] += d.size[0];
+        this.h.triggers.add(c); this.select(c.id); this.h.changed();
+      },
+      fire: (d) => this.h.triggers.fire(d, 'manual'),
+    });
+  }
+}

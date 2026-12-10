@@ -5,7 +5,7 @@ export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['src/**/*.ts', 'src/**/*.tsx'],
+    files: ['src/**/*.ts', 'tools/**/*.ts', 'test/**/*.ts'],
     languageOptions: {
       parserOptions: {
         ecmaVersion: 2020,
@@ -17,6 +17,7 @@ export default [
         document: 'readonly',
         console: 'readonly',
         requestAnimationFrame: 'readonly',
+        process: 'readonly',
       },
     },
     rules: {
@@ -27,6 +28,6 @@ export default [
     },
   },
   {
-    ignores: ['dist/**', 'node_modules/**', '*.js', '*.config.*'],
+    ignores: ['dist/**', 'node_modules/**', '*.js', '*.config.*', 'tools/**/*.mjs'],
   },
 ];

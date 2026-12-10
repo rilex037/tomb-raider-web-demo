@@ -1,24 +1,30 @@
 {
-  "name": "tomb-raider-web-demo",
+  "name": "lara-web",
   "version": "1.0.0",
-  "description": "Tomb Raider-style 3D web demo with TypeScript and Three.js",
+  "description": "Tomb Raider engine rebuilt for the web: Lara, block-grid levels, TR light rig",
   "license": "MIT",
-  "author": "Your Name",
   "type": "module",
   "scripts": {
     "dev": "vite --port 4200 --host",
-    "lint": "eslint src",
-    "lint:fix": "eslint src --fix",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tools test",
+    "lint:fix": "eslint src tools test --fix",
+    "test": "tsx --import ./tools/glsl-hook.mjs test/replay.test.ts",
+    "test:update": "tsx --import ./tools/glsl-hook.mjs test/replay.test.ts --update",
+    "replay": "tsx --import ./tools/glsl-hook.mjs tools/headless/replay-cli.ts",
+    "check:deps": "tsx tools/check-deps.ts",
+    "check": "npm run typecheck && npm run lint && npm run check:deps && npm test"
   },
   "dependencies": {
     "three": "^0.128.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.36.0",
+    "@types/node": "^26.6.11",
     "@types/three": "^0.180.0",
     "eslint": "^9.36.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.44.1",
     "vite": "^2.0.0"

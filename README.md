@@ -1,77 +1,160 @@
-# Lara — block levels + TR light rig
+# Lara
 
-The Tomb Raider web demo, reduced to its core and wired to [3dcraft](https://github.com/rilex037/3dcraft_godot) block-grid levels.
-
-- **World units are metres**: Lara is 1.6 m tall, the default level is a sealed 10×10 m room (20×20 blocks at 0.5 m, 3 m tall) with a warm ceiling light.
-- **No three.js lights anywhere.** Lights are a rig of custom entries, solved into per-vertex colours the way classic TR did it: linear gradient falloff, values start at the level ambient and sum, polygon interiors just Gouraud-interpolate. Solves run live — move a light and the gradients follow every frame.
-- **Same retro shaders as the demo**: dithered texture sampling, triplanar world projection (3dcraft's `uv_x/y/z`), material albedos as diffuse. Texture tiling uses 3dcraft's `UvTile` record param (0.3 in the default room = 0.3 repeats per 0.5 m block); the dither grid is world-anchored at 16 cells/m, like the demo's 128-cell UV quantization over its 40-unit floor — never per texture repeat, which collapses into giant flat patches. No PBR, no realtime lighting, unlimited light count. Rendering runs at native `devicePixelRatio`: the retro look comes from the dither, not a blurred canvas.
-- **TAB** toggles the light-rig editor (HTML overlay). The game keeps running in realtime while you edit. Every gizmo (bulbs, spot cone wireframes, the manipulator) is editor-mode only. In the editor the camera becomes a free orbit around Lara (right-drag).
-
-## Run
+The Tomb Raider engine rebuilt for the web: Lara driven by real TR4 animation data and TR's own state machine,
+playing on 3dcraft block-grid levels lit by a classic TR vertex-gradient light rig. TypeScript + three.js, no
+three.js lights, no physics engine.
 
 ```
 npm install
-npm run dev        # http://localhost:4200
+npm run dev            # http://localhost:4200
+npm run check          # typecheck + lint + module rules + regression test
+npm run build          # dist/
 ```
 
-`npm run build` produces `dist/`.
+URL options: `?course` (built-in movement test course) · `?load=<url>[,<url>…]` (level files) · `?replay=<url>` (a recording).
+Sample level: `?load=/test/level.bin,/test/level.json`.
 
 ## Controls
 
 | Input | Action |
 |---|---|
-| W A S D | walk (Shift = sprint, Space = jump) |
-| mouse click | pointer-lock camera look |
-| **TAB** | toggle the light-rig editor |
-| click bulb | select a light (the manipulator appears on it) |
-| drag axis / plane handle | move the light along the axis / plane — a port of 3dcraft's `Gizmo.cs` translate tool (constant screen size, fat handles; when handles overlap, the one nearest the camera wins) |
-| Shift while dragging | snap to the 0.2 m grid (3dcraft `MoveSnap`) |
-| right-drag (editor) | orbit the camera around Lara — grab any axis, including the one hiding behind another head-on |
-| DEL / arrows / PgUp PgDn | delete / nudge selected light |
-| wheel (editor) | camera zoom |
+| W / S | run / back |
+| A / D | turn (with Shift: side-step, stops at edges) |
+| Shift | walk (held); in the air: swan dive |
+| Space | jump (hold a direction for side / back jumps) |
+| E · left mouse · Ctrl | Action: hold to grab, climb, shimmy |
+| X or W+S | roll |
+| C | crouch / crawl (toggle) |
+| V | camera-relative controls (WASD moves toward where the camera looks) |
+| mouse · wheel | look · zoom |
+| Shift+R | respawn |
+| F1 | HUD |
+| TAB | editor |
+| R · P | record · replay the last recording |
 
-## Editor
+## Architecture
 
-- **+ point / + spot** — new light lands on the surface in the middle of the view.
-- Properties: position, intensity, range, colour + HDR multiplier, cone/penumbra/yaw/pitch (spots), **occluded** (per-light: occlusion via voxel DDA through the block grid — classic TR had no shadows, so it's off by default).
-- **ambient** — the level's base vertex value (TR room ambient).
-- **load** — a 3dcraft project `.zip`, **or** `level.bin` + `level.json` together.
+Everything lives in self-contained modules under `src/modules/`. A module exposes one `index.ts`; other modules
+import only that. `src/app/` wires the modules together and runs the frame loop. `npm run check:deps` enforces the
+graph below.
 
-## Debug recording
+```
+lara      no dependencies (three only)      the character
+level     —                                 block levels: formats, mesh, light solve, sky, props, collision, loading
+hud       —                                 overlay: health, toast, FPS, recording strip
+triggers  lara                              level logic boxes
+input     lara                              keyboard / mouse -> LaraInput
+render    lara, level                       stage, object shader, blob shadow, character look
+debug     lara, input                       record / replay / ghost
+editor    lara, level, triggers, input      light rig, triggers, Lara, tuning tabs + free camera
+app       all                               composition root (src/app/App.ts)
+content   level, triggers                   built-in test course
+```
 
-- **R** starts / stops a recording (red `REC` line at the top). Stopping downloads `lara-rec-<time>.json` and immediately replays it with a ghost; **P** replays the last recording again.
-- **load state** (editor panel, below *load*) or `?load=<level>&replay=<url>` replays a recording: a ghost Lara repeats the whole run while you keep playing your own, and disappears when it ends. The toast then says whether the replay matched the recording or where it diverged.
-- The file holds the full start state, then per rendered frame the delta time + pressed keys + the resulting state, every hook event, external calls (warp / teleport / impulse / kill) and a trace of every grab / climb / hang decision with the reason for each refusal (`trace[].why`, ledge probes, floor samples). The format is explained in the file's own `how` field, so it can be handed straight to an agent.
+Imports use the `@/` alias (`@/modules/lara`). Tooling (editor, debug) consumes the game; the game never imports it.
+
+### Lara (`src/modules/lara`)
+
+Lara can be copied into another project as is: she imports only `three`, and talks to the world through two small
+ports (`ports.ts`): a `CollisionPort` (floor / ceiling / ray / sphere push-out) and a `RigPort` (a skeleton to pose).
+
+```
+LaraController.ts   holds her state, public API (warp, teleport, impulse, damage, kill, tick, snapshot); wires the pieces
+tick/               one 30 Hz tick: control -> animation -> collision -> bookkeeping
+states/             ONE FILE PER STATE. { control(L), collide(L) }; index.ts maps state id -> handler
+checks/             reusable rules: ceiling, wall, slide, fall, landing, climb up, hang, shimmy, headroom
+collision/          probe (floor / ceiling at a point), collideRoom (TR's collision shift), ledge finder
+anim/               animSet / animProcess: dispatch tables, end-of-animation commands, speed and gravity
+control/            input mapping and the s_* helpers handlers share
+camera/             ChaseCamera + the per-state camera hint
+data/               WadData (animation database), WadRig (skeleton rendering)
+events/Hooks.ts     the event bus
+diagnostics/        trace sink: what the debug tooling listens to
+snapshot.ts         full simulation state in / out (recordings start from it)
+```
+
+How she plays is TR's own: handlers pick a **goal state** from input, the animation's dispatch table decides when the
+switch happens, each animation's speed / acceleration moves her, end-of-animation commands do lifts, jump impulses and
+the roll's 180°. TR units (1024 = 2 m, 256 = one click = 0.5 m), 30 ticks a second. Floor / ceiling values keep TR's
+signs (negative = above her) so OpenLara's thresholds apply unchanged.
+
+**Adding a state:** create `states/<name>.ts` exporting a `StateHandler`, add one line to `states/index.ts`.
+
+**What Lara emits**
+- `hooks` (gameplay): `state` `land` `grab` `release` `climb` `slide` `roll` `smash` `impulse` `damage` `death` `scream`
+  `footstep` `anim` `respawn_request`; `hooks.onEnter('HANG', fn)` is a shortcut for state changes.
+- `tap` (diagnostics, silent when nobody listens): `call` (external warp / teleport / impulse / kill) and `trace`
+  (every grab / climb / hang decision with the reason for a refusal). The recorder consumes these.
+
+The game adds `respawn` and `trigger` (plus each trigger's own hook name) on the same bus: `app.hooks.on('*', …)`.
+
+Not done yet: swimming, ladders, monkey bars, corner shimmy, crouch-roll, weapons, pushables. The animations exist in the
+WAD; there is just no handler. Footstep / sound commands are emitted as hooks; no audio is played.
+
+### Level (`src/modules/level`)
+
+- `LevelRuntime` owns the loaded level: block model, mesh, light rig, sky, props, `world` (collision). `apply(content)`
+  swaps the whole level; `loadLevelFiles(files)` turns files into content.
+- Lights are never three.js lights. The rig is solved into per-vertex colours (linear gradient falloff from the level
+  ambient, summed; Gouraud between). The solve runs live on every edit. Per-light occlusion uses a voxel DDA through
+  the block grid (on by default). Lara samples the same solve at her position.
+- Surfaces steeper than 45° are not walkable: she slides.
+- Props (`.glb` items of a project) use the same object shader as Lara with the level's vertex solve; opaque parts block her.
+- Rendering is at native `devicePixelRatio`; the retro look comes from dithered sampling, triplanar projection and a
+  world-anchored 16 cells/m dither grid, not a blurry canvas.
+
+### Editor (TAB)
+
+The game keeps running; the camera becomes a free orbit (right-drag; Space ×4, Shift ×2, Ctrl ×0.25, E/Q up/down, F frames
+the selection).
+
+- **Lights**: add point / spot, move with the translate gizmo (Shift snaps 0.2 m), position / intensity / range / colour +
+  HDR / cone / penumbra / yaw / pitch / occlusion, ambient. Delete, arrows and PgUp / PgDn nudge.
+- **Triggers**: boxes in world metres watching Lara's body centre. Kinds: checkpoint, teleport, kill, damage, heal,
+  message, light, hook, launch, zone (noGrab, noJump, noClimb, noControl, slippery, speedScale, gravityScale). Fire on
+  enter / exit / stay / action. Each firing is announced as hook `trigger` and the box's own hook name.
+- **Lara**: teleport to view centre, set spawn, respawn, heal, kill, god mode, control scheme, live hook log.
+- **Tuning**: every number in `lara/tuning.ts`, live; saved into `level.json`.
+- **load** a project zip or `level.bin` + `level.json`; **load state** replays a recording.
+
+### Debug: record, replay, ghost
+
+- **R** starts / stops a recording. Stopping downloads `lara-rec-<time>.json` and replays it as a ghost Lara beside
+  you; **P** replays it again. The toast says whether the replay matched or where it diverged.
+- A recording holds the full start state, then per rendered frame the delta time, pressed keys and resulting state, every
+  hook event, external calls, and the trace. Its `how` field explains the format.
+- Replays run through the real controller, so a recording is also a regression test (below).
 
 ## Testing
 
-- `?load=<url>[,<url>…]` loads level files at startup, e.g. `http://localhost:4200/?load=/test/3dcraft-room.zip` or `?load=/test/level.bin,/test/level.json` — the fixtures in `public/test/` are a real 3dcraft project zip (12×8 m painted room, 2 lights) and a `level.bin`+`level.json` pair (8×8 m room with a platform).
-- `scripts/` (repo root of the workspace, not the app) holds the fixture generators and a Node round-trip test of the block-mesh record: `node test-poly-roundtrip.mjs` (write → read → compare grid, then write→read→write byte-identical).
+```
+npm test               replay test/fixtures/aaa.rec.json on aaa.zip, headless; fail on the first different frame
+npm run test:update    rewrite the golden file after an INTENTIONAL gameplay change
+npm run replay -- <level.zip> <recording.json>
+```
+
+`npm test` requires the replay to match the recording and every frame (pose, animation, speeds) and every grab / climb
+decision to match `aaa.golden.json`, which was produced by the code before the module refactor, so refactors that keep
+it green did not change gameplay. A test only covers what its recording does: when you fix or add a mechanic, record a
+run that exercises it, drop `<name>.rec.json` (and its level) in `test/fixtures/`, and add a line to `cases` in
+`test/replay.test.ts`.
 
 ## Formats
 
-- `level.bin` — the 3dcraft block-mesh record (version 2): RLE cells along the cheapest axis, corner offsets at 1/4096 block, face paints. Byte-identical to 3dcraft's `poly/N.bin`, so the file can be dropped into a project zip; loaded levels round-trip byte-for-byte.
-- `level.json` — the rig sidecar: `blockScale` (default 0.5 m), `origin`, `ambient`, `laraSpawn`, `lights`, and `events: []` reserved for future Lara logic / triggers.
-- 3dcraft project `.zip` — `scene.bin` (format 3) is parsed: block-mesh items become the level (largest one wins for now), light items become rig lights, `mats/<name>/a.*` become diffuse textures applied per painted face, **model items (`blob/*.glb`) become props** placed with their pos/quat/scale + the inner normalising node. Props use the exact same object shader as Lara (dithered texture × light, cut-out alpha for leaves) with the level's per-vertex light solve; opaque parts (trunks) block Lara. Images, masks and env are ignored.
+- `level.bin`: the 3dcraft block-mesh record (version 2): RLE cells along the cheapest axis, corner offsets at 1/4096
+  block, face paints. Byte-identical to 3dcraft's `poly/N.bin`.
+- `level.json`: sidecar with `blockScale` (default 0.5 m), `origin`, `ambient`, `laraSpawn`, `lights`, `sky`, `events`
+  (triggers), `tuning`.
+- 3dcraft project `.zip`: `scene.bin` (format 3). Block meshes become the level (the largest wins), lights become rig
+  lights, `mats/<name>/a.*` become per-face diffuse textures, model items become props. A `level.json` loaded together with
+  the zip adds lights, spawn, triggers and tuning.
 
-## Layout
+## Assets and tools
 
-```
-src/level/    bin.ts (BinW/BinR varints), poly.ts (block grid + record IO),
-              lightsolve.ts (TR gradient solve + DDA occlusion), levelmesh.ts,
-              project.ts (scene.bin parser), zip.ts (project zip reader)
-src/editor/   editor.ts — the TAB overlay, gizmos, drag, property panel
-src/shaders/  block shader (level) + object shader (lara.*: Lara and every glb prop)
-```
-
-## Shadow
-
-Lara's shadow is the TR1 one: a flat, hard-edged, 50% black octagon on the floor under her, turned with her facing, constant size (no soft circle, no shrinking in the air).
-
-## Shadow
-
-Lara has a subtle blob shadow: black at 50% in the centre, radial gradient to fully transparent at the rim, lying on the floor under her.
-
-## Slopes
-
-Surfaces steeper than 45° are not walkable: she slides down them (and can't climb them). The "lip" exception only forgives small bumps *above* the last walkable ground, never drops.
+- `public/models/lara_wad/`: Lara's skeleton, meshes, 710 animations (states, dispatch tables, commands), keyframes, atlas.
+  Generated by `tools/wad/wad2lara.py <Lara_classic.wad>` (needs Python 3; uses the vendored wadblender reader with one fix:
+  the animation record's 16.16 speed / acceleration). Only needed to swap the character.
+- `tools/headless/`: graphics-free level + Lara for tests. `tools/glsl-hook.mjs` lets node import `.glsl?raw`.
+  `tools/check-deps.ts`: module rules.
+- The converted assets derive from a TRLE WAD (Core Design / Eidos content): keep them for your own use unless you have
+  the rights to redistribute them.
