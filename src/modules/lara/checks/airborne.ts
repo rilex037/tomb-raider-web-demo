@@ -13,6 +13,8 @@ export function cJump(L: LaraController): void {
   c.gapPos = DEEP; c.gapNeg = s === ST.REACH ? 0 : -384; c.gapCeil = 192;
   collideRoom(L, s === ST.JUMP_UP ? 870 : 762);
   if ((s === ST.REACH || s === ST.JUMP_UP) && checkHang(L, 870)) return;
+  // OpenLara: above vSpeed 131(+3) she is in FALL and can no longer grab; below it a drop (e.g. after letting go) may still catch the next ledge
+  if (s === ST.FALL && L.vSpeed > 0 && L.vSpeed <= 134 && L.inp().action && checkHang(L, 870)) return;
   applyOffset(L);
   const slide = s === ST.FALL || s === ST.REACH || s === ST.JUMP_UP;
   if (s === ST.JUMP_UP && c.type === 'FRONT_CEIL' && frontLedgeAbove(L)) c.type = 'FRONT';   // TR: that front sector is a wall up to the ledge top, not a low ceiling

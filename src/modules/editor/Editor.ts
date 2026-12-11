@@ -6,6 +6,8 @@ import type { TriggerDef, TriggerSystem } from '@/modules/triggers';
 import { EditorCamera } from '@/modules/editor/EditorCamera';
 import { EditorShell } from '@/modules/editor/EditorShell';
 import { History } from '@/modules/editor/history/History';
+import { EditArea } from '@/modules/editor/area/EditArea';
+import { LightsHistory } from '@/modules/editor/history/LightsHistory';
 import { Outliner } from '@/modules/editor/Outliner';
 import { LightEditor } from '@/modules/editor/lights/LightEditor';
 import { LaraPane } from '@/modules/editor/panes/LaraPane';
@@ -24,7 +26,7 @@ export interface EditorHost {
   /** surface in the middle of the view: where new lights / triggers land */
   getViewPoint(): THREE.Vector3;
   /** lights were edited: re-solve */
-  onLightsEdited(): void;
+  onLightsEdited(ids?: readonly string[]): void;
   /** triggers were edited: persist */
   onTriggersEdited(): void;
   setSpawn(p: THREE.Vector3): void;
@@ -50,6 +52,8 @@ export class Editor {
   readonly camera: EditorCamera;
   readonly history: History;
   readonly outliner: Outliner;
+  /** the sphere around the editor camera that the outliner list and the in-world icons are limited to (all kinds of object) */
+  readonly area = new EditArea();
   private laraPane: LaraPane;
   private lookPane: LookPane;
   private tuningPane: TuningPane;
@@ -60,19 +64,19 @@ export class Editor {
 
   constructor(private h: EditorHost) {
     this.shell = new EditorShell({ onLoadLevel: h.onLoadLevel, onLoadData: h.onLoadData, onExportData: h.onExportData, onToggleRecord: h.onToggleRecord, onLoadReplay: h.onLoadReplay });
-    this.outliner = new Outliner(this.shell);
+    this.outliner = new Outliner(this.shell, this.area);
     const listChanged = () => this.outliner.refresh();
     // every edit goes through these: the host does its job, then the history records the change
-    const lightsEdited = () => { h.onLightsEdited(); this.history?.commit(); };
+    const lightsEdited = (ids?: readonly string[]) => { h.onLightsEdited(ids); this.history?.commit(ids); };
     const triggersEdited = () => { h.onTriggersEdited(); this.history?.commit(); };
     this.lights = new LightEditor({
-      scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell,
+      scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell, area: this.area,
       getLights: h.getLights, getAmbient: h.getAmbient, setAmbient: h.setAmbient,
       getSpawnPoint: h.getViewPoint, onChanged: lightsEdited, listChanged,
     });
     this.triggers = new TriggerEditor({
       scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell, triggers: h.triggers,
-      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: triggersEdited, flags: h.flags, listChanged,
+      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: triggersEdited, flags: h.flags, listChanged, area: this.area,
     });
     this.laraPane = new LaraPane({
       shell: this.shell, lara: h.lara, hooks: h.hooks, getViewPoint: h.getViewPoint, setSpawn: h.setSpawn, respawn: h.respawn,
@@ -80,7 +84,7 @@ export class Editor {
     });
     this.outliner.add(this.lights.outlinerSource());
     this.outliner.add(this.triggers.outlinerSource());
-    this.lookPane = new LookPane(this.shell, lightsEdited);
+    this.lookPane = new LookPane(this.shell, () => lightsEdited());
     this.tuningPane = new TuningPane(this.shell);
 
     this.camera = new EditorCamera(h.canvas, h.camera);
@@ -88,13 +92,13 @@ export class Editor {
     this.camera.onFrame = () => this.frameSelection();
 
     this.history = new History({
-      lights: { capture: () => h.getLights(), restore: (v) => { const a = h.getLights(); a.splice(0, a.length, ...(v as LightDef[])); } },
       ambient: { capture: () => h.getAmbient(), restore: (v) => h.setAmbient(v as number) },
       triggers: { capture: () => h.triggers.defs, restore: (v) => h.triggers.set(v as TriggerDef[]) },
       spawn: { capture: () => h.getSpawn(), restore: (v) => h.restoreSpawn(v as [number, number, number]) },
       look: { capture: () => look.settings, restore: (v) => look.set(v as Partial<LookSettings>) },
       tuning: { capture: () => T, restore: (v) => applyTuning(v as Record<string, unknown>) },
-    }, (changed) => this.afterRestore(changed));
+    }, (changed) => this.afterRestore(changed), { lights: new LightsHistory(h.getLights) });
+    this.area.onChange(() => { this.lights.areaChanged(); this.triggers.areaChanged(); });
     this.btn = this.buildToolbar();
     this.history.onChange(() => this.updateToolbar());
     this.updateToolbar();
@@ -149,7 +153,7 @@ export class Editor {
 
   private afterRestore(changed: string[]): void {
     const has = (k: string) => changed.includes(k);
-    if (has('lights') || has('ambient') || has('look')) this.h.onLightsEdited();   // re-solve the gradient
+    if (has('lights') || has('ambient') || has('look')) this.h.onLightsEdited();   // re-solve the gradient (only what changed is re-lit)
     if (has('lights') || has('ambient')) this.lights.syncLights();
     if (has('triggers')) this.triggers.refresh();
     if (has('triggers') || has('spawn')) this.h.onTriggersEdited();                 // persist
@@ -182,9 +186,10 @@ export class Editor {
 
   private bindShortcuts(): void {
     // catch-all: whatever a panel control or a viewport drag changed gets recorded (the history ignores no-ops)
-    const commit = () => this.history.commit();
-    for (const ev of ['input', 'change', 'click']) this.shell.panel.addEventListener(ev, commit);
-    this.h.canvas.addEventListener('pointerup', commit);
+    const commit = () => this.history.commit([]);   // a panel control fired: record snapshot sources; the lights have their own hinted commits
+    const loose = () => this.history.commit('loose');
+    for (const ev of ['input', 'change', 'click']) this.shell.panel.addEventListener(ev, ev === 'input' ? commit : loose);
+    this.h.canvas.addEventListener('pointerup', loose);
     document.addEventListener('keydown', (e) => {
       if (!this.on || isTextEntry(e) || e.altKey || !(e.ctrlKey || e.metaKey)) return;
       if (e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
@@ -210,7 +215,7 @@ export class Editor {
 
   /** every frame */
   update(dt: number): void {
-    if (this.on) this.camera.update(dt);
+    if (this.on) { this.camera.update(dt); this.area.follow(this.h.camera.position); }
     this.lights.frameUpdate();
     this.triggers.frameUpdate();
     if (this.on) this.laraPane.frameUpdate();

@@ -4,6 +4,7 @@ export { readZip } from '@/modules/level/zip';
 export { PolyModel, FACE_CORNERS } from '@/modules/level/poly';
 export { loadProject, largestPoly, type ProjectData, type ProjectModel, type ProjectImage, type ProjectPoly } from '@/modules/level/project';
 export { buildLevelMesh, type LevelMesh, type LevelMeshPart } from '@/modules/level/levelmesh';
+export { LightField, type Region } from '@/modules/level/lightfield';
 export { solve, lightAt, spotDir, normalizeLight, type LightDef, type LevelTransform, type LightBlend } from '@/modules/level/lightsolve';
 export { Sky, defaultSky, type SkyDef } from '@/modules/level/sky';
 export { TriMesh, type GroundHit, type RayHit } from '@/modules/level/collision/TriMesh';

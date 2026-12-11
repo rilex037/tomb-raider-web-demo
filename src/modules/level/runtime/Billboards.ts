@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { look } from '@/modules/look';
-import { lightAt, type LightBlend, type LightDef } from '@/modules/level/lightsolve';
+import type { LightField, Region } from '@/modules/level/lightfield';
 import type { ProjectImage } from '@/modules/level/project';
 import { textureFromBytes } from '@/modules/level/runtime/textures';
 import billboardVertex from '@/modules/level/shaders/billboard.vert.glsl?raw';
@@ -79,15 +79,16 @@ export class Billboards {
     return mesh;
   }
 
-  /** per-vertex light: lightAt at each vertex, with NO occlusion (billboards are lit as points in the air) */
-  relight(lights: LightDef[], ambient: number, blend: LightBlend): void {
+  /** per-vertex light: the light grid at each vertex, with NO occlusion (billboards are lit as points in the air); only quads near a changed region */
+  relight(field: LightField, regions: Region[] | 'all'): void {
     const v = new THREE.Vector3();
     for (const it of this.items) {
+      if (regions !== 'all' && !regions.some((r) => Math.hypot(r[0] - it.base.x, r[1] - (it.base.y + it.height / 2), r[2] - it.base.z) <= r[3] + it.height)) continue;
       const pos = it.geo.getAttribute('position') as THREE.BufferAttribute;
       const col = it.geo.getAttribute('color') as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {
         v.set(it.base.x, it.base.y + pos.getY(i), it.base.z);
-        const [r, g, b] = lightAt(v, lights, ambient, undefined, blend);
+        const [r, g, b] = field.at(v);
         col.setXYZ(i, r, g, b);
       }
       col.needsUpdate = true;

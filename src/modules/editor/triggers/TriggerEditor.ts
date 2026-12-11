@@ -5,8 +5,11 @@ import { el, isTyping } from '@/modules/editor/ui/dom';
 import { TRIGGER_KINDS, renderTriggerProps, syncPositionInputs } from '@/modules/editor/triggers/TriggerProps';
 import type { EditorShell } from '@/modules/editor/EditorShell';
 import type { OutlinerSource } from '@/modules/editor/Outliner';
+import type { EditArea } from '@/modules/editor/area/EditArea';
+import { IconLayer } from '@/modules/editor/area/IconLayer';
 
 export interface TriggerEditorHost {
+  area: EditArea;                      // icons, boxes and the list are limited to it
   listChanged(): void;                 // the outliner list needs a redraw
   scene: THREE.Scene; camera: THREE.PerspectiveCamera; canvas: HTMLCanvasElement;
   shell: EditorShell;
@@ -29,6 +32,7 @@ export class TriggerEditor {
   private selected: string | null = null;
   private visuals = new Map<string, Visual>();
   private root = new THREE.Group();
+  private icons: IconLayer;
   private manip: TranslateGizmo;
   private hot = -1;
   private drag: Drag | null = null;
@@ -39,6 +43,7 @@ export class TriggerEditor {
 
   constructor(private h: TriggerEditorHost) {
     h.scene.add(this.root);
+    this.icons = new IconLayer(h.scene, 'trigger', 24);
     this.manip = new TranslateGizmo(h.camera, h.scene);
     this.manip.group.visible = false;
     h.triggers.changed = () => { this.sync(); this.renderList(); };
@@ -101,7 +106,7 @@ export class TriggerEditor {
   private sel(): TriggerDef | undefined { return this.h.triggers.defs.find((d) => d.id === this.selected); }
 
   setMode(on: boolean): void { this.mode = on; this.applyVisibility(); if (!on) { this.drag = null; this.manip.group.visible = false; } }
-  applyVisibility(): void { this.root.visible = this.mode || this.h.flags.showBoxes; }
+  applyVisibility(): void { this.root.visible = this.mode || this.h.flags.showBoxes; this.icons.visible = this.mode; }
 
   select(id: string | null): void { this.selected = id; this.sync(); this.renderList(); this.renderProps(); }
 
@@ -128,14 +133,30 @@ export class TriggerEditor {
       (v.fill.material as THREE.MeshBasicMaterial).opacity = d.id === this.selected ? 0.25 : d.enabled ? 0.1 : 0.03;
       v.g.position.set(...d.pos); v.g.scale.set(...d.size);
     }
+    this.syncArea();
     this.applyVisibility();
   }
+
+  /** boxes and icons exist for every trigger, but only those inside the edit area (and the selected one) are shown */
+  private syncArea(): void {
+    const area = this.h.area, items = [];
+    for (const d of this.h.triggers.defs) {
+      const inside = area.contains(d.pos[0], d.pos[1], d.pos[2]) || d.id === this.selected;
+      const v = this.visuals.get(d.id);
+      if (v) v.g.visible = inside;
+      if (inside) { const c = new THREE.Color(KIND_COLOR[d.kind]); items.push({ id: d.id, x: d.pos[0], y: d.pos[1], z: d.pos[2], r: c.r, g: c.g, b: c.b }); }
+    }
+    this.icons.set(items, this.selected);
+  }
+
+  /** the edit area moved or resized */
+  areaChanged(): void { this.syncArea(); }
 
   frameUpdate(): void {
     const d = this.sel();
     this.manip.group.visible = this.mode && this.active && !!d;
     if (d && this.mode && this.active) this.manip.place(new THREE.Vector3(...d.pos));
-    for (const [id, v] of this.visuals) { const d2 = this.h.triggers.defs.find((x) => x.id === id); if (d2) { v.g.position.set(...d2.pos); v.g.scale.set(...d2.size); } }
+    if (this.drag) { if (d) { const v = this.visuals.get(d.id); if (v) { v.g.position.set(...d.pos); v.g.scale.set(...d.size); } this.syncArea(); } }
   }
 
   // ---------- pointer ----------
@@ -165,7 +186,10 @@ export class TriggerEditor {
           return;
         }
       }
-      const hits = this.ray.intersectObjects([...this.visuals.values()].map((v) => v.fill), false);
+      const r = cv.getBoundingClientRect();
+      const icon = this.icons.pick(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1, this.h.camera, r.width, r.height);
+      if (icon) { this.select(icon); return; }
+      const hits = this.ray.intersectObjects([...this.visuals.values()].filter((v) => v.g.visible).map((v) => v.fill), false);
       this.select(hits.length ? (hits[0].object.userData.trigId as string) : null);
     });
     cv.addEventListener('pointermove', (e) => {
@@ -221,9 +245,15 @@ export class TriggerEditor {
 
   /** what the outliner lists for triggers */
   outlinerSource(): OutlinerSource {
+    const row = (d: TriggerDef) => ({ id: d.id, name: d.name + (d.enabled ? '' : ' (off)'), color: '#' + KIND_COLOR[d.kind].toString(16).padStart(6, '0') });
     return {
       kind: 'trigger', tab: this.tab,
-      items: () => this.h.triggers.defs.map((d) => ({ id: d.id, name: d.name + (d.enabled ? '' : ' (off)'), color: '#' + KIND_COLOR[d.kind].toString(16).padStart(6, '0') })),
+      items: () => this.h.triggers.defs.map(row),
+      query: (area, max) => {
+        const near = this.h.triggers.defs.filter((d) => area.contains(d.pos[0], d.pos[1], d.pos[2]) || d.id === this.selected)
+          .sort((a, b) => area.dist2(a.pos[0], a.pos[1], a.pos[2]) - area.dist2(b.pos[0], b.pos[1], b.pos[2]));
+        return { total: this.h.triggers.defs.length, inArea: near.length, shown: near.slice(0, max).map(row) };
+      },
       selectedId: () => this.selected, select: (id) => this.select(id),
       remove: (id) => { this.h.triggers.remove(id); if (this.selected === id) this.select(null); this.h.changed(); },
     };

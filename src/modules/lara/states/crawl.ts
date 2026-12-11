@@ -1,4 +1,4 @@
-import { ST } from '@/modules/lara/ids';
+import { A, ST } from '@/modules/lara/ids';
 import { D2R } from '@/modules/lara/constants';
 import { cAngle, collide } from '@/modules/lara/collision/collideRoom';
 import { checkFall, checkWall, snapFloor } from '@/modules/lara/checks/basic';
@@ -12,7 +12,13 @@ function crawlMoveCollide(L: LaraController): void {
   L.vSpeed = 0; L.gravity = false; cAngle(L, 0);
   collide(L, 496, 255, -255);
   if (checkWall(L, ST.CRAWL)) { snapFloor(L); return; }
-  if (checkFall(L, 300)) return;
+  const backwards = L.stateId === ST.CRAWL_B;
+  if (checkFall(L, 300, backwards ? A.FALL_BACK : A.FALL_FORTH)) {
+    // she was moving backwards along her facing: carry that as a positive speed on the reversed heading,
+    // which is what the FALL_BACK state (and its Action -> REACH ledge grab) expects
+    if (backwards) { L.hSpeed = Math.abs(L.hSpeed); L.moveAngle = L.yaw + Math.PI; }
+    return;
+  }
   snapFloor(L);
 }
 

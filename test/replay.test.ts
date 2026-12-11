@@ -7,7 +7,8 @@ import { replayHeadless } from '../tools/headless/replay';
 //   npm test                 compare
 //   npm run test:update      rewrite the golden file after an INTENTIONAL gameplay change
 const FIXTURES = 'test/fixtures';
-const cases = [{ name: 'aaa', zip: `${FIXTURES}/aaa.zip`, rec: `${FIXTURES}/aaa.rec.json`, golden: `${FIXTURES}/aaa.golden.json` }];
+const cases = ['aaa', 'crouch-fall', 'hang-drop-catch', 'phantom-ledge'].map((name) => (
+  { name, zip: `${FIXTURES}/aaa.zip`, rec: `${FIXTURES}/${name}.rec.json`, golden: `${FIXTURES}/${name}.golden.json` }));
 const update = process.argv.includes('--update');
 
 let failed = false;

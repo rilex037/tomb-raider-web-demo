@@ -34,7 +34,7 @@ export interface LevelTransform { origin: THREE.Vector3; blockSize: number; }
 export type LightBlend = 'max' | 'screen' | 'add';
 
 /** Combines the contributions of overlapping lights (no allocation: one instance is reused per solve). */
-class Accum {
+export class Accum {
   r = 0; g = 0; b = 0;
   private mode: LightBlend;
   constructor(mode: LightBlend) { this.mode = mode; this.reset(); }
@@ -67,13 +67,13 @@ export function normalizeLight(raw: unknown): LightDef {
 }
 
 /** TR gradient falloff: full at 0, linear to zero at range. */
-function falloff(d: number, range: number): number {
+export function falloff(d: number, range: number): number {
   if (range <= 0 || d >= range) return 0;
   return Math.max(0, 1 - d / range);
 }
 
 /** Spot cone factor: 1 inside the inner cone, smooth 0 at the outer cone. */
-function coneFactor(dir: THREE.Vector3, toLight: THREE.Vector3, cone: number, penumbra: number): number {
+export function coneFactor(dir: THREE.Vector3, toLight: THREE.Vector3, cone: number, penumbra: number): number {
   if (cone <= 0) return 0;
   const cosOuter = THREE.MathUtils.degToRad(cone);
   const inner = Math.max(1, cone * (1 - Math.min(0.95, Math.max(0, penumbra))));
@@ -90,7 +90,7 @@ export function spotDir(l: LightDef, out: THREE.Vector3): THREE.Vector3 {
 }
 
 /** Voxel DDA (Amanatides & Woo) through the block grid: is the segment corner->light blocked? */
-function occluded(model: PolyModel, corner: THREE.Vector3, light: THREE.Vector3): boolean {
+export function occluded(model: PolyModel, corner: THREE.Vector3, light: THREE.Vector3): boolean {
   // blocks are centered on lattice points (cell k spans [k-0.5, k+0.5]); shift by +0.5 so the
   // DDA runs on a standard [k, k+1) grid, which is what its floor() stepping assumes
   const sx = corner.x + 0.5, sy = corner.y + 0.5, sz = corner.z + 0.5;

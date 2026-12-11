@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { TriMesh } from '@/modules/level/collision/TriMesh';
-import { lightAt, type LightBlend, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
-import type { PolyModel } from '@/modules/level/poly';
+import type { LightField, Region } from '@/modules/level/lightfield';
 import type { ProjectModel } from '@/modules/level/project';
 import { ModelLoader } from '@/modules/level/runtime/ModelLoader';
 
@@ -76,11 +75,10 @@ export class Props {
     return outer;
   }
 
-  /** per-vertex light: the same TR gradient maths the level uses (lightAt at each vertex) */
-  relight(model: PolyModel, xf: LevelTransform, lights: LightDef[], ambient: number, blend: LightBlend): void {
+  /** per-vertex light: the same TR gradient maths the level uses, through the light grid. Only meshes touching a changed region are redone. */
+  relight(field: LightField, regions: Region[] | 'all'): void {
     if (!this.group) return;
-    const occ = { model, xf, half: 0 };
-    const v = new THREE.Vector3();
+    const v = new THREE.Vector3(), box = new THREE.Box3();
     this.group.updateMatrixWorld(true);
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
@@ -89,9 +87,14 @@ export class Props {
       const pos = g.getAttribute('position') as THREE.BufferAttribute;
       const col = g.getAttribute('color') as THREE.BufferAttribute;
       if (!col) return;
+      if (regions !== 'all') {
+        if (!g.boundingBox) g.computeBoundingBox();
+        box.copy(g.boundingBox!).applyMatrix4(mesh.matrixWorld);
+        if (!regions.some((r) => box.distanceToPoint(v.set(r[0], r[1], r[2])) <= r[3])) return;
+      }
       for (let i = 0; i < pos.count; i++) {
         v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
-        const [r, gg, b] = lightAt(v, lights, ambient, occ, blend);
+        const [r, gg, b] = field.at(v);
         col.setXYZ(i, r, gg, b);
       }
       col.needsUpdate = true;

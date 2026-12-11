@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import * as THREE from 'three';
 
 // Unit tests for the editor's history, the light blend modes and the legacy light loader.
 //   npm test
@@ -22,6 +23,75 @@ import { readFileSync } from 'node:fs';
 
 let n = 0;
 const ok = (name: string) => { n++; console.log('ok   ' + name); };
+
+// ---------- light field: the incremental solve equals a full solve() ----------
+{
+  const { LightField } = await import('../src/modules/level');
+  const room = defaultRoom();
+  const rnd = (() => { let a = 12345; return () => ((a = (a * 1664525 + 1013904223) >>> 0) / 4294967296); })();
+  const mk = (i: number): LightDef => normalizeLight({
+    id: 'F' + i, type: rnd() < 0.3 ? 'spot' : 'point', pos: [(rnd() - 0.5) * 10, rnd() * 3, (rnd() - 0.5) * 10], hue: [rnd(), rnd(), rnd()],
+    intensity: 0.5 + rnd() * 2, range: 1 + rnd() * 6, cone: 20 + rnd() * 50, penumbra: rnd() * 0.5, yaw: rnd() * 360 - 180, pitch: -90 + rnd() * 80,
+    shadows: rnd() < 0.5, beam: false, beamI: 0.5,
+  });
+  const lights = Array.from({ length: 120 }, (_, i) => mk(i));
+  const maxDiff = (a: Float32Array, b: Float32Array) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+  for (const blend of ['max', 'screen', 'add'] as const) {
+    const f = new LightField(room.model, room.xf, lights);
+    f.sync(lights, 0.1, blend); f.pump();
+    assert.ok(maxDiff(f.colors, solve(room.model, lights, 0.1, room.xf, blend)) < 1e-5, 'initial ' + blend);
+    for (let round = 0; round < 12; round++) {
+      const ids: string[] = [];
+      const k = 1 + Math.floor(rnd() * 3);
+      for (let j = 0; j < k; j++) {
+        const l = lights[Math.floor(rnd() * lights.length)];
+        const m = rnd();
+        if (m < 0.4) { l.pos[0] += (rnd() - 0.5) * 3; l.pos[2] += (rnd() - 0.5) * 3; }
+        else if (m < 0.6) l.range = 1 + rnd() * 8;
+        else if (m < 0.8) l.intensity = rnd() < 0.5 ? 0 : 0.5 + rnd();
+        else l.shadows = !l.shadows;
+        ids.push(l.id);
+      }
+      if (round === 5) { lights.splice(3, 1); lights.push(mk(500 + round + (blend === 'max' ? 0 : blend === 'screen' ? 100 : 200))); f.sync(lights, 0.1, blend); }   // removal + add: full diff
+      else f.sync(lights, 0.1, blend, round % 2 ? ids : undefined);                                           // hinted / un-hinted
+      f.pump();
+      assert.ok(maxDiff(f.colors, solve(room.model, lights, 0.1, room.xf, blend)) < 1e-5, `round ${round} ${blend}`);
+    }
+    const p = new THREE.Vector3(0.5, 1, -0.5);
+    const a = f.at(p), b = lightAt(p, lights, 0.1, undefined, blend);
+    assert.ok(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 1e-5, 'at() matches lightAt() ' + blend);
+  }
+  // a time-sliced pump gives the same colours in the end
+  const f2 = new LightField(room.model, room.xf, lights);
+  f2.sync(lights, 0.1, 'max');
+  let slices = 0; while (f2.pending > 0) { f2.pump(0); slices++; if (slices > 1e6) break; }
+  assert.ok(maxDiff(f2.colors, solve(room.model, lights, 0.1, room.xf, 'max')) < 1e-5);
+  ok('light field: incremental / hinted / time-sliced solve equals the full solve (max, screen, add), at() equals lightAt()');
+}
+
+// ---------- history of a big collection: patches, not snapshots ----------
+{
+  const { LightsHistory } = await import('../src/modules/editor/history/LightsHistory');
+  const mk = (i: number): LightDef => normalizeLight({ id: 'H' + i, type: 'point', pos: [i, 1, 0], hue: [1, 1, 1], intensity: 1, range: 4, cone: 30, penumbra: 0.2, yaw: 0, pitch: -90, shadows: false, beam: false, beamI: 0.5 });
+  const rig: LightDef[] = Array.from({ length: 1000 }, (_, i) => mk(i));
+  const lh = new LightsHistory(() => rig);
+  const h = new History({}, () => { /* nothing else to refresh */ }, { lights: lh });
+  fire('pointerdown');                                  // one drag of light 7: many tiny edits = ONE step holding ONE patch entry
+  for (let k = 1; k <= 20; k++) { rig[7].pos[0] = 7 + k * 0.1; h.commit(['H7']); }
+  assert.equal(h.undoCount, 1);
+  fire('pointerdown'); rig.splice(3, 1); h.commit();   // delete
+  fire('pointerdown'); rig.push(mk(5000)); h.commit(['H5000']);   // add (hint cannot know: falls back to the full diff)
+  assert.equal(h.undoCount, 3); assert.equal(rig.length, 1000);
+  h.commit([]); h.commit('loose'); assert.equal(h.undoCount, 3);   // nothing changed: nothing recorded
+  assert.ok(h.undo()); assert.equal(rig.length, 999); assert.ok(!rig.some((l) => l.id === 'H5000'));
+  assert.ok(h.undo()); assert.equal(rig.length, 1000); assert.equal(rig[3].id, 'H3');   // the deleted light is back, in place
+  assert.ok(h.undo()); assert.equal(rig[7].pos[0], 7);                                    // whole drag undone at once
+  assert.ok(h.redo()); assert.ok(Math.abs(rig[7].pos[0] - 9) < 1e-9);
+  assert.ok(h.redo()); assert.equal(rig.length, 999);
+  assert.ok(h.redo()); assert.equal(rig.length, 1000);
+  assert.equal(h.undoCount, 3);
+  ok('history: lights are stored as patches (drag merged into one entry, delete / add restored in place)');
+}
 
 // ---------- history ----------
 {

@@ -14,7 +14,7 @@ export function checkHang(L: LaraController, heightUnits: number): boolean {
   const handsNow = L.pos.y + heightUnits * S;
   const span = Math.abs(L.vSpeed) * S + T.grabTolerance;
   const lo = handsNow - span, hi = handsNow + span;
-  const heading = L.stateId === ST.REACH || L.stateId === ST.JUMP_UP ? L.yaw : L.moveAngle;
+  const heading = L.stateId === ST.REACH || L.stateId === ST.JUMP_UP || L.stateId === ST.FALL ? L.yaw : L.moveAngle;
   const ledge = findLedge(L, heading, [heightUnits * S - 0.3], 0.2 + 0.6 + Math.abs(L.hSpeed) * S, lo, hi);
   if (!ledge) return refuse(L, 'hang', 'no-ledge', { lo, hi });
   if (ledge.headroom < T.hangClearance) return refuse(L, 'hang', 'headroom', { headroom: ledge.headroom });

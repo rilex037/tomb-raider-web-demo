@@ -42,14 +42,14 @@ export class CharacterLook {
   }
 
   /** dominant light direction (view space) + texture quantisation */
-  static applyShading(targets: LookTarget[], lights: LightDef[], cam: THREE.PerspectiveCamera): void {
+  static applyShading(targets: LookTarget[], lightsNear: (p: THREE.Vector3) => readonly LightDef[], cam: THREE.PerspectiveCamera): void {
     cam.updateMatrixWorld();
     for (const rig of targets) {
       const p = rig.root.position;
       const dir = new THREE.Vector3(0, 0, 0), tmp = new THREE.Vector3();
-      for (const l of lights) {
+      for (const l of lightsNear(p)) {
         tmp.set(l.pos[0] - p.x, l.pos[1] - (p.y + 0.9), l.pos[2] - p.z);
-        const d = tmp.length(); if (d < 1e-3 || d > l.range * 1.5) continue;
+        const d = tmp.length(); if (d < 1e-3 || d > l.range) continue;
         const w = l.intensity / (1 + d * d * 0.04);
         dir.addScaledVector(tmp.normalize(), w);
       }

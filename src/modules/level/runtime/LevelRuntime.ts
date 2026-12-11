@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { look } from '@/modules/look';
 import { buildLevelMesh, type LevelMesh } from '@/modules/level/levelmesh';
-import { solve, lightAt, normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
+import { normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
+import { LightField } from '@/modules/level/lightfield';
 import { PolyModel } from '@/modules/level/poly';
 import { Sky, type SkyDef } from '@/modules/level/sky';
 import { CollisionWorld } from '@/modules/level/collision/CollisionWorld';
@@ -42,7 +43,9 @@ export class LevelRuntime {
   private tris: TriMesh | null = null;
   private materials = new Map<string, THREE.Texture>();
   private defaultTexture: THREE.Texture | null = null;
-  private solveTimer: number | null = null;
+  private field: LightField | null = null;
+  private pumpTimer: number | null = null;
+  private hinted: Set<string> | null = new Set();   // lights the caller said it touched; null = compare them all
   private lightListeners: Array<() => void> = [];
 
   constructor(private deps: LevelRuntimeDeps) {
@@ -72,7 +75,8 @@ export class LevelRuntime {
     failed.push(...await this.billboards.build(c.images));   // image items: camera-facing billboards (trees)
     this.spawn.copy(c.spawn ?? new THREE.Vector3(0, this.groundTopAt(0, 0, 2, 1.65), 0));
     this.rebuildWorld();
-    this.resolveLights();
+    this.field = null;
+    this.solveNow();   // a new level shows lit at once; edits afterwards are incremental
     return failed;
   }
 
@@ -81,19 +85,37 @@ export class LevelRuntime {
   setSky(def: SkyDef | null): void { this.sky.setDef(def, this.scene); }
 
   // ---------- light ----------
-  /** Live gradient solve — call on every light change; heavy levels auto-throttle. */
-  resolveLights(): void {
-    if (this.solveTimer !== null) return;
-    const work = this.mesh ? this.mesh.cornerCount * Math.max(1, this.lights.length) : 0;
-    const delay = work > 400_000 ? 120 : 0;
-    this.solveTimer = window.setTimeout(() => {
-      this.solveTimer = null;
-      if (!this.mesh) return;
-      const blend = look.settings.lightBlend;   // how overlapping lights combine (Look tab)
-      this.mesh.applyLight(solve(this.model, this.lights, this.ambient, this.xf, blend));
-      this.props.relight(this.model, this.xf, this.lights, this.ambient, blend);
-      this.billboards.relight(this.lights, this.ambient, blend);
-    }, delay);
+  /**
+   * Live gradient solve — call on every light change. `ids` = the lights that changed (cheap); without it every light is
+   * compared with its last state. Only the corners inside the changed lights' old and new range are re-solved, in small
+   * time slices, so editing one light among 100k stays smooth in the editor and in play alike.
+   */
+  resolveLights(ids?: readonly string[]): void {
+    if (!ids) this.hinted = null;
+    else if (this.hinted) for (const id of ids) this.hinted.add(id);
+    if (this.pumpTimer !== null) return;
+    this.pumpTimer = window.setTimeout(() => { this.pumpTimer = null; this.step(); }, 0);
+  }
+
+  /** synchronous full solve (level load, tests) */
+  solveNow(): void {
+    if (this.pumpTimer !== null) { window.clearTimeout(this.pumpTimer); this.pumpTimer = null; }
+    this.hinted = null;
+    this.step(Infinity);
+  }
+
+  private step(budgetMs = 6): void {
+    if (!this.mesh) return;
+    if (!this.field || this.field.model !== this.model || this.field.xf !== this.xf) { this.field = new LightField(this.model, this.xf, this.lights); this.hinted = null; }
+    const f = this.field;
+    const ids = this.hinted ? [...this.hinted] : undefined;
+    this.hinted = new Set();
+    f.sync(this.lights, this.ambient, look.settings.lightBlend, ids);
+    const done = f.pump(budgetMs);
+    this.mesh.applyLightCorners(f.colors, done);
+    const regions = f.takeRegions();
+    if (regions === 'all' || regions.length > 0) { this.props.relight(f, regions); this.billboards.relight(f, regions); }
+    if (f.pending > 0) this.pumpTimer = window.setTimeout(() => { this.pumpTimer = null; this.step(); }, 0);
   }
 
   /** switch a light on / off by id (off keeps its intensity so it can come back) */
@@ -104,14 +126,17 @@ export class LevelRuntime {
     const wantOn = op === 'toggle' ? isOff : op === 'on';
     if (wantOn && isOff) { l.intensity = l._off!; delete l._off; }
     else if (!wantOn && !isOff) { l._off = l.intensity; l.intensity = 0; }
-    this.resolveLights();
+    this.resolveLights([id]);
     this.lightListeners.forEach((f) => f());
   }
 
-  /** solved light at a point (the same maths as the vertex solve) */
+  /** solved light at a point (the same maths as the vertex solve, through the light grid) */
   lightAt(p: THREE.Vector3, half = 0.7): [number, number, number] {
-    return lightAt(p, this.lights, this.ambient, { model: this.model, xf: this.xf, half }, look.settings.lightBlend);
+    return this.field ? this.field.at(p, { half }) : [this.ambient, this.ambient, this.ambient];
   }
+
+  /** the lights whose range reaches a world point (shading direction, gizmos …) */
+  lightsNear(p: THREE.Vector3): readonly LightDef[] { return this.field ? this.field.nearby(p) : this.lights; }
 
   // ---------- queries ----------
   /** Floor under (x,z) at or below `fromY`: mesh first, the block grid as fallback. */

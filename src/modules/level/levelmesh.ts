@@ -22,6 +22,8 @@ export interface LevelMesh {
   parts: LevelMeshPart[];
   cornerCount: number;
   applyLight(cornerColors: Float32Array): void;
+  /** write only these corners (a light edit touched them) and upload just the changed span of the attribute */
+  applyLightCorners(cornerColors: Float32Array, corners: ArrayLike<number>): void;
 }
 
 const MAX_SLOTS = 6;
@@ -146,6 +148,14 @@ const COL_AXIS = [1, 0, 2, 2, 2, 1];
   group.add(mesh);
   const parts: LevelMeshPart[] = [{ mesh, material: mat, cornerIdx }];
 
+  // corner -> the loose vertices that show it (CSR), for partial light updates
+  const nC = data.verts.length;
+  const cStart = new Int32Array(nC + 1);
+  for (let i = 0; i < cornerIdx.length; i++) cStart[cornerIdx[i] + 1]++;
+  for (let c = 0; c < nC; c++) cStart[c + 1] += cStart[c];
+  const cVerts = new Int32Array(cornerIdx.length), fill = cStart.slice(0, nC);
+  for (let i = 0; i < cornerIdx.length; i++) cVerts[fill[cornerIdx[i]]++] = i;
+
   return {
     group,
     parts,
@@ -157,6 +167,25 @@ const COL_AXIS = [1, 0, 2, 2, 2, 1];
         const c = cornerIdx[i] * 3;
         arr[i * 3] = cornerColors[c]; arr[i * 3 + 1] = cornerColors[c + 1]; arr[i * 3 + 2] = cornerColors[c + 2];
       }
+      a.needsUpdate = true;
+    },
+    applyLightCorners(cornerColors: Float32Array, corners: ArrayLike<number>): void {
+      if (corners.length === 0) return;
+      const a = geo.getAttribute('lightv') as THREE.BufferAttribute;
+      const arr = a.array as Float32Array;
+      let lo = Infinity, hi = -1;
+      for (let k = 0; k < corners.length; k++) {
+        const c = corners[k], s = c * 3;
+        for (let j = cStart[c]; j < cStart[c + 1]; j++) {
+          const vtx = cVerts[j];
+          arr[vtx * 3] = cornerColors[s]; arr[vtx * 3 + 1] = cornerColors[s + 1]; arr[vtx * 3 + 2] = cornerColors[s + 2];
+          if (vtx < lo) lo = vtx; if (vtx > hi) hi = vtx;
+        }
+      }
+      if (hi < 0) return;
+      const r = (a as unknown as { updateRange: { offset: number; count: number } }).updateRange;   // three r128: partial buffer upload
+      if (r.count === -1) { r.offset = lo * 3; r.count = (hi - lo + 1) * 3; }
+      else { const end = Math.max(r.offset + r.count, (hi + 1) * 3); r.offset = Math.min(r.offset, lo * 3); r.count = end - r.offset; }
       a.needsUpdate = true;
     },
   };

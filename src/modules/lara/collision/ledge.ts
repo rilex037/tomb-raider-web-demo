@@ -35,7 +35,7 @@ export function findLedge(
   const tx = -nz, tz = nx, okCos = Math.cos(T.walkSlopeDeg * D2R) - 0.06;
   let top: { y: number; ny: number } | null = null, topSide: { y: number; ny: number } | null = null;
   const probes: unknown[] = [];
-  for (const off of strict ? [0] : [0, 0.25, -0.25, 0.5, -0.5]) {
+  for (const off of strict ? [0] : [0, 0.25, -0.25]) {   // hand width only: a ledge half a metre to the side is not under her hands
     const t = w.floor(wall.x - nx * 0.12 + tx * off, wall.z - nz * 0.12 + tz * off, topMax, topMin);
     if (tr) probes.push({ off, y: t ? t.y : null, ny: t ? t.ny : null });
     if (!t || t.ny < okCos || t.y < wall.y - 0.02) continue;
@@ -44,6 +44,10 @@ export function findLedge(
   }
   top = top ?? topSide;
   if (!top) { tr?.({ t: 'ledge', why: 'no-top', wall: [wall.x, wall.y, wall.z], n: [nx, nz], probes, ...head }); return null; }
+  // the wall in front of her must end at this top: if it keeps going up at the centre, the 'ledge' found beside it is not reachable
+  if (top === topSide && w.ray(wall.x - nx * 0.3, top.y + 0.12, wall.z - nz * 0.3, -nx, 0, -nz, 0.5)) {
+    tr?.({ t: 'ledge', why: 'wall-above', wall: [wall.x, wall.y, wall.z], topY: top.y, probes, ...head }); return null;
+  }
   const c = w.ceiling(wall.x - nx * 0.3, wall.z - nz * 0.3, top.y + 0.02, top.y + 6);
   const ex = wall.x - nx * 0.5, ez = wall.z - nz * 0.5;
   const eh = w.floor(ex, ez, top.y + 0.25, top.y - 0.25);

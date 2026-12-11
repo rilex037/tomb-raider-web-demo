@@ -111,7 +111,7 @@ export class App {
       setAmbient: (v) => { this.level.ambient = v; },
       getLightIds: () => this.level.lights.map((l) => l.id),
       getViewPoint: () => this.level.viewPoint(this.stage.camera),
-      onLightsEdited: () => this.level.resolveLights(),
+      onLightsEdited: (ids) => this.level.resolveLights(ids),
       onTriggersEdited: () => persistTriggers(this.levelKey, this.triggers.defs),
       setSpawn: (p) => { this.level.spawn.copy(p); this.respawnPoint.copy(p); this.hud.toast('spawn set'); },
       getSpawn: () => this.level.spawn.toArray() as [number, number, number],
@@ -313,7 +313,7 @@ export class App {
     const play = !this.editor.active;
     this.look.fadeNear(this.rig, this.stage.camera, dt, true, play);
     if (ghost) this.look.fadeNear(ghost, this.stage.camera, dt, false, play);
-    CharacterLook.applyShading(ghost ? [this.rig, ghost] : [this.rig], this.level.lights, this.stage.camera);
+    CharacterLook.applyShading(ghost ? [this.rig, ghost] : [this.rig], (p) => this.level.lightsNear(p), this.stage.camera);
     this.updateHud(dt);
   }
 

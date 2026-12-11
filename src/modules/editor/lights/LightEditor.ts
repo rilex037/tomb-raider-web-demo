@@ -5,6 +5,7 @@ import { el, isTyping } from '@/modules/editor/ui/dom';
 import { LightGizmos } from '@/modules/editor/lights/LightGizmos';
 import type { EditorShell } from '@/modules/editor/EditorShell';
 import type { OutlinerSource } from '@/modules/editor/Outliner';
+import type { EditArea } from '@/modules/editor/area/EditArea';
 
 // The light-rig editor. The game keeps running in realtime, the mouse comes free, and every light change
 // re-runs the gradient solve live. Lights are never three.js lights — they are entries in the rig the solve reads;
@@ -20,8 +21,9 @@ export interface LightEditorHost {
   getAmbient(): number;
   setAmbient(v: number): void;
   getSpawnPoint(): THREE.Vector3;      // surface in the middle of the view — where a new light lands
+  area: EditArea;                      // what the editor shows: icons and list are limited to it
   listChanged(): void;                 // the outliner list needs a redraw
-  onChanged(): void;                   // something changed -> live re-solve
+  onChanged(ids?: readonly string[]): void;   // something changed (these lights, or unknown) -> live re-solve
 }
 
 interface Drag { id: string; handle: number; startPos: THREE.Vector3; startS: number; startHit: THREE.Vector3; }
@@ -53,6 +55,10 @@ export class LightEditor {
     this.bindKeys();
   }
 
+  private syncGizmos(): void { this.gizmos.sync(this.h.getLights(), this.selected, this.h.area); }
+  /** the edit area moved or resized: icons follow */
+  areaChanged(): void { this.syncGizmos(); }
+
   get selectedId(): string | null { return this.selected; }
   selectedPos(): THREE.Vector3 | null { const l = this.sel(); return l ? new THREE.Vector3(...l.pos) : null; }
   /** false while another tab (triggers, Lara) owns the viewport clicks */
@@ -76,7 +82,7 @@ export class LightEditor {
     l.pos = [x, y, at.z];
     this.h.getLights().push(l);
     this.select(l.id);
-    this.h.onChanged();
+    this.h.onChanged([l.id]);
     this.h.shell.setStatus(`pasted ${this.lightName(l)}`);
     return l;
   }
@@ -88,7 +94,7 @@ export class LightEditor {
     const l = this.copyOf(src);
     this.h.getLights().push(l);
     this.select(l.id);
-    this.h.onChanged();
+    this.h.onChanged([l.id]);
     this.h.shell.setStatus(`cloned ${this.lightName(l)}`);
     return l;
   }
@@ -149,7 +155,7 @@ export class LightEditor {
     };
     this.h.getLights().push(l);
     this.select(l.id);
-    this.h.onChanged();
+    this.h.onChanged([l.id]);
     this.h.shell.setStatus(`added ${this.lightName(l)} (drag its axis/plane handles to move it)`);
   }
 
@@ -161,14 +167,14 @@ export class LightEditor {
     this.gizmos.destroy(id);
     if (this.selected === id) this.select(null);
     else { this.renderList(); this.renderProps(); }
-    this.h.onChanged();
+    this.h.onChanged([id]);
   }
 
   select(id: string | null): void {
     this.selected = id;
     this.renderList();
     this.renderProps();
-    this.gizmos.sync(this.h.getLights(), this.selected);
+    this.syncGizmos();
   }
 
   /** rebuild after a level load */
@@ -178,19 +184,36 @@ export class LightEditor {
     if (!this.h.getLights().some((l) => l.id === this.selected)) this.selected = null;
     this.renderList();
     this.renderProps();
-    this.gizmos.sync(this.h.getLights(), this.selected);
+    this.syncGizmos();
   }
 
   // ---------- list / properties ----------
   /** the lights tell the outliner they changed; it redraws the one list */
   private renderList(): void { this.h.listChanged(); }
 
-  /** what the outliner lists for lights */
+  /** what the outliner lists for lights: only those inside the edit area (the list is built per frame, so it must not scale with the rig) */
   outlinerSource(): OutlinerSource {
     const rgb = (l: LightDef) => `rgb(${Math.min(255, l.hue[0] * 255) | 0},${Math.min(255, l.hue[1] * 255) | 0},${Math.min(255, l.hue[2] * 255) | 0})`;
+    const row = (l: LightDef) => ({ id: l.id, name: this.lightName(l), color: rgb(l) });
     return {
       kind: 'light', tab: this.tab,
-      items: () => this.h.getLights().map((l) => ({ id: l.id, name: this.lightName(l), color: rgb(l) })),
+      items: () => this.h.getLights().slice(0, 300).map(row),
+      query: (area, max) => {
+        const ls = this.h.getLights(), hit: Array<{ l: LightDef; d: number }> = [];
+        let inArea = 0;
+        for (const l of ls) {
+          const d = area.infinite ? 0 : area.dist2(l.pos[0], l.pos[1], l.pos[2]);
+          if (!area.infinite && d > area.r2 && l.id !== this.selected) continue;
+          inArea++;
+          if (area.infinite && hit.length >= max && l.id !== this.selected) continue;
+          hit.push({ l, d });
+        }
+        if (hit.length > max) { hit.sort((a, b) => a.d - b.d); hit.length = max; }
+        else if (!area.infinite) hit.sort((a, b) => a.d - b.d);
+        const sel = ls.find((l) => l.id === this.selected);
+        if (sel && !hit.some((h) => h.l === sel)) hit.unshift({ l: sel, d: 0 });
+        return { total: ls.length, inArea, shown: hit.map((h) => row(h.l)) };
+      },
       selectedId: () => this.selected, select: (id) => this.select(id), remove: (id) => this.removeLight(id),
     };
   }
@@ -201,7 +224,7 @@ export class LightEditor {
     const inp = el('input'); inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
     inp.value = String(value);
     const val = el('span', 'val', (+value).toFixed(step < 0.1 ? 2 : 0));
-    inp.addEventListener('input', () => { set(+inp.value); val.textContent = (+inp.value).toFixed(step < 0.1 ? 2 : 0); this.h.onChanged(); this.gizmos.sync(this.h.getLights(), this.selected); });
+    inp.addEventListener('input', () => { set(+inp.value); val.textContent = (+inp.value).toFixed(step < 0.1 ? 2 : 0); this.h.onChanged(this.selected ? [this.selected] : undefined); this.syncGizmos(); });
     row.append(inp, val);
     return row;
   }
@@ -214,7 +237,7 @@ export class LightEditor {
     for (let i = 0; i < 3; i++) {
       const inp = el('input'); inp.type = 'number'; inp.step = '0.1';
       inp.value = l ? l.pos[i].toFixed(1) : '';
-      inp.addEventListener('input', () => { const v = +inp.value; if (Number.isFinite(v) && l) { l.pos[i] = v; this.h.onChanged(); this.gizmos.sync(this.h.getLights(), this.selected); } });
+      inp.addEventListener('input', () => { const v = +inp.value; if (Number.isFinite(v) && l) { l.pos[i] = v; this.h.onChanged([l.id]); this.syncGizmos(); } });
       this.posInputs.push(inp);
     }
     row.append(...this.posInputs);
@@ -246,7 +269,7 @@ export class LightEditor {
       l.hue[0] = parseInt(col.value.slice(1, 3), 16) / 255;
       l.hue[1] = parseInt(col.value.slice(3, 5), 16) / 255;
       l.hue[2] = parseInt(col.value.slice(5, 7), 16) / 255;
-      this.renderList(); this.h.onChanged();
+      this.renderList(); this.h.onChanged([l.id]);
     });
     cRow.append(col);
     box.append(cRow);
@@ -261,7 +284,7 @@ export class LightEditor {
     const sRow = el('div', 'row');
     sRow.append(el('label', '', 'occluded'));
     const cb = el('input'); cb.type = 'checkbox'; cb.checked = l.shadows;
-    cb.addEventListener('change', () => { l.shadows = cb.checked; this.h.onChanged(); });
+    cb.addEventListener('change', () => { l.shadows = cb.checked; this.h.onChanged([l.id]); });
     sRow.append(cb);
     box.append(sRow);
 
@@ -282,7 +305,7 @@ export class LightEditor {
 
   /** lights changed from outside (a trigger switched one) or by a drag */
   lightsChanged(): void {
-    this.gizmos.sync(this.h.getLights(), this.selected);
+    this.syncGizmos();
     this.syncPosInputs();
     this.renderList();
   }
@@ -292,7 +315,7 @@ export class LightEditor {
     this.gizmos.visible = on;
     this.manip.group.visible = false;   // frameUpdate re-shows it (with a selected light) in editor mode
     if (!on) { this.hot = -1; this.manip.setHot(-1); this.drag = null; }
-    this.gizmos.sync(this.h.getLights(), this.selected);
+    this.syncGizmos();
   }
 
   // ---------- pointer ----------
@@ -328,8 +351,8 @@ export class LightEditor {
         }
       }
       // 2. a bulb click selects the light (the manipulator appears there); empty click deselects
-      this.rayOf(e);
-      this.select(this.gizmos.pick(this.raycaster));
+      const r = cv.getBoundingClientRect();
+      this.select(this.gizmos.pick(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1, this.h.camera, r.width, r.height));
     });
     cv.addEventListener('pointermove', (e) => {
       if (!this.mode) return;
@@ -361,7 +384,7 @@ export class LightEditor {
     l.pos[0] = d.startPos.x + delta.x;
     l.pos[1] = Math.max(0.05, d.startPos.y + delta.y);
     l.pos[2] = d.startPos.z + delta.z;
-    this.h.onChanged();
+    this.h.onChanged([l.id]);
     this.lightsChanged();
   }
 
@@ -382,7 +405,7 @@ export class LightEditor {
       if (e.code === 'PageDown') l.pos[1] = Math.max(0.05, l.pos[1] - d);
       if (e.code.startsWith('Arrow') || e.code === 'PageUp' || e.code === 'PageDown') {
         e.preventDefault();
-        this.h.onChanged();
+        this.h.onChanged([l.id]);
         this.lightsChanged();
       }
     });

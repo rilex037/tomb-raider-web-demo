@@ -25,6 +25,10 @@ export function logicTick(L: LaraController): void {
   L.ci.radius = 100;
   STATE_HANDLERS[s]?.collide?.(L, s);
 
+  // anything that throws her out of the crouch (a fall, a slide, death) cancels the wish, so she does not
+  // pop back into a crouch on landing. Climb-outs that deliberately end crouched set it again after this point.
+  if (L.crouchWanted && (L.gravity || L.stateId === ST.SLIDE || L.stateId === ST.SLIDE_BACK || L.stateId === ST.DEATH)) L.crouchWanted = false;
+
   if (L.pos.y < -300) L.damage(9999, 'void');
   if (L.health <= 0 && L.stateId === ST.DEATH) {
     L.deadTicks++;

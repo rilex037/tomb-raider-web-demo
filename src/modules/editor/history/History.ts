@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 // Global undo / redo for everything the editor can change.
 //
 // Snapshot based: every editable thing (lights, ambient, triggers, spawn, look settings, tuning) is a "source" that can
@@ -14,20 +15,36 @@ export interface StateSource {
   restore(value: unknown): void;
 }
 
+/**
+ * For big collections (100k lights) a whole-state snapshot per undo step would cost seconds and gigabytes. A patch source
+ * instead reports WHAT changed since its last diff(), and the history stores only that. `merge` folds two patches of the
+ * same gesture into one (a drag = many tiny patches, one undo step).
+ */
+export interface PatchSource<P> {
+  /** what changed since the previous diff() (null = nothing); `hint` = the ids the caller knows it touched, which makes this cheap */
+  diff(hint?: readonly string[]): P | null;
+  apply(p: P, dir: 'undo' | 'redo'): void;
+  merge(a: P, b: P): P;
+}
+
 type Snap = Record<string, string>;
+type Patches = Record<string, unknown>;
+interface Step { snap: Snap; patches: Patches; }
 const MAX_STEPS = 200;
+const LOOSE_GAP_MS = 120;   // catch-all commits run the (O(n)) patch diffs at most this often
 
 export class History {
-  private undoStack: Snap[] = [];
-  private redoStack: Snap[] = [];
+  private undoStack: Step[] = [];
+  private redoStack: Step[] = [];
   private last: Snap = {};
   private gesture = 0;
   private pushedIn = -1;
   private busy = false;
+  private looseAt = 0;
   private listeners: Array<() => void> = [];
 
   /** `after(changedSources)` runs once after an undo / redo so the editor can refresh panels and re-solve */
-  constructor(private sources: Record<string, StateSource>, private after: (changed: string[]) => void) {
+  constructor(private sources: Record<string, StateSource>, private after: (changed: string[]) => void, private patchSources: Record<string, PatchSource<any>> = {}) {
     // a new gesture starts at every pointer-down and every fresh key press (key repeat stays in the same one)
     document.addEventListener('pointerdown', () => { this.gesture++; }, true);
     document.addEventListener('keydown', (e) => { if (!e.repeat) this.gesture++; }, true);
@@ -54,19 +71,36 @@ export class History {
   /** forget the history and take the current state as the starting point (new level loaded) */
   reset(): void {
     this.undoStack = []; this.redoStack = []; this.pushedIn = -1;
+    for (const k of Object.keys(this.patchSources)) (this.patchSources[k] as PatchSource<unknown>).diff();   // new baseline, patch dropped
     this.last = {}; this.last = this.capture();
     this.notify();
   }
 
-  /** something may have changed: record it */
-  commit(): void {
+  /**
+   * something may have changed: record it. `hint` = ids of the objects the caller touched (cheap path for patch sources);
+   * 'loose' = a catch-all listener (click / pointer-up) that only wants to be sure nothing slipped past.
+   */
+  commit(hint?: readonly string[] | 'loose'): void {
     if (this.busy) return;
     const now = this.capture();
-    if (sameSnap(now, this.last)) return;
+    const patches: Patches = {};
+    let any = !sameSnap(now, this.last);
+    const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (hint !== 'loose' || t - this.looseAt >= LOOSE_GAP_MS) {
+      if (hint === 'loose') this.looseAt = t;
+      for (const k of Object.keys(this.patchSources)) {
+        const p = (this.patchSources[k] as PatchSource<unknown>).diff(hint === 'loose' ? undefined : hint);
+        if (p) { patches[k] = p; any = true; }
+      }
+    }
+    if (!any) return;
     if (this.gesture !== this.pushedIn) {
-      this.undoStack.push(this.last);
+      this.undoStack.push({ snap: this.last, patches });
       if (this.undoStack.length > MAX_STEPS) this.undoStack.shift();
       this.pushedIn = this.gesture;
+    } else {
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (top) for (const k of Object.keys(patches)) top.patches[k] = k in top.patches ? (this.patchSources[k] as PatchSource<unknown>).merge(top.patches[k], patches[k]) : patches[k];
     }
     this.redoStack = [];
     this.last = now;
@@ -75,31 +109,32 @@ export class History {
 
   undo(): boolean {
     this.commit();                       // flush anything not recorded yet
-    const to = this.undoStack.pop();
-    if (!to) return false;
-    this.redoStack.push(this.last);
-    this.apply(to);
+    const step = this.undoStack.pop();
+    if (!step) return false;
+    this.redoStack.push({ snap: this.last, patches: step.patches });
+    this.apply(step, 'undo');
     return true;
   }
 
   redo(): boolean {
-    const to = this.redoStack.pop();
-    if (!to) return false;
-    this.undoStack.push(this.last);
-    this.apply(to);
+    const step = this.redoStack.pop();
+    if (!step) return false;
+    this.undoStack.push({ snap: this.last, patches: step.patches });
+    this.apply(step, 'redo');
     return true;
   }
 
-  private apply(to: Snap): void {
+  private apply(step: Step, dir: 'undo' | 'redo'): void {
     this.busy = true;
     const changed: string[] = [];
     try {
       for (const k of Object.keys(this.sources)) {
-        if (to[k] === this.last[k]) continue;
-        this.sources[k].restore(JSON.parse(to[k]));
+        if (step.snap[k] === this.last[k]) continue;
+        this.sources[k].restore(JSON.parse(step.snap[k]));
         changed.push(k);
       }
-      this.last = to;
+      for (const k of Object.keys(step.patches)) { (this.patchSources[k] as PatchSource<unknown>).apply(step.patches[k], dir); changed.push(k); }
+      this.last = step.snap;
       this.pushedIn = -1;
       this.after(changed);
     } finally { this.busy = false; }
