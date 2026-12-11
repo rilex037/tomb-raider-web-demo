@@ -9,6 +9,7 @@ uniform vec3 lightColor;
 uniform vec3 baseColor;
 uniform vec2 textureResolution;
 uniform float alphaCutoff;
+uniform float fadeAmount;       // 0 = solid … 1 = gone: dithered see-through (Lara when the camera is close)
 uniform float texelCenter;      // 1 = sample the middle of each quantised texel (no bleeding from neighbours)
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -23,6 +24,7 @@ varying vec3 vLit;
 #endif
 
 void main() {
+  if (fadeAmount > 0.0 && lookBayer8(gl_FragCoord.xy) < fadeAmount) discard;
   vec2 ditheredUV = (floor(vUv * textureResolution) + 0.5 * texelCenter) / textureResolution;
   vec4 tex = texture2D(baseTexture, ditheredUV);
   if (tex.a < alphaCutoff) discard;

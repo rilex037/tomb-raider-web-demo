@@ -62,11 +62,17 @@ export class LaraController {
   vSpeedHack = 0;
   acc = 0;
   prevPos = new THREE.Vector3();
+  /** start of the last tick for drawing; unlike prevPos it ignores the end-of-clip position snap */
+  rendPrev = new THREE.Vector3();
   prevYaw = 0;
+  /** animation + frame before the last tick (the drawn pose blends from them) */
+  prevAnim: number = A.STAND_NORMAL;
+  prevFrame = 0;
   deadTicks = 0;
   footL = true;
   ci: CInfo = newCInfo();
   private buf = new Float32Array(3 + 15 * 4);
+  private bufPrev = new Float32Array(3 + 15 * 4);
   fallStartY = 0;
   screamed = false;
   crouchWanted = false;
@@ -94,6 +100,7 @@ export class LaraController {
   snapshot(): Record<string, unknown> { return snapshot(this); }
   restore(snap: Record<string, unknown>): void {
     restore(this, snap);
+    this.prevAnim = this.anim; this.prevFrame = this.frame; this.rendPrev.copy(this.prevPos);
     this.draw();   // not snapRender(): that would zero the tick accumulator and prevPos and shift the sub-tick timing
   }
 
@@ -148,19 +155,36 @@ export class LaraController {
 
   // ---------------------------------------------------------------- render
   renderFrame(): void { this.draw(); }
-  snapRender(): void { this.prevPos.copy(this.pos); this.prevYaw = this.yaw; this.acc = 0; this.draw(); }
+  snapRender(): void { this.prevPos.copy(this.pos); this.rendPrev.copy(this.pos); this.prevYaw = this.yaw; this.prevAnim = this.anim; this.prevFrame = this.frame; this.acc = 0; this.draw(); }
   /** pose lab: show frame `frameOffset` of animation `ai` */
   previewClip(ai: number, frameOffset: number): void { this.wad.sample(ai, this.wad.anims[ai].fs + frameOffset, this.buf); this.rig.apply(this.buf); }
 
   private draw(): void {
-    const a = this.wad.anims[this.anim];
     const alpha = Math.min(1, this.acc / TICK);
-    const f = Math.min(a.fe, this.frame + alpha);
-    this.wad.sample(this.anim, f, this.buf);
+    // blend the previous tick's pose into the current one, like the position
+    const a = this.wad.anims[this.anim];
+    this.wad.sample(this.anim, Math.min(a.fe, this.frame), this.buf);
+    if (alpha < 1 && (this.prevAnim !== this.anim || this.prevFrame !== this.frame)) {
+      const pa = this.wad.anims[this.prevAnim];
+      this.wad.sample(this.prevAnim, Math.min(pa.fe, this.prevFrame), this.bufPrev);
+      blendPose(this.bufPrev, this.buf, alpha);
+    }
     this.rig.apply(this.buf);
     const r = this.rig.root;
-    r.position.lerpVectors(this.prevPos, this.pos, alpha).add(this.vis);
+    r.position.lerpVectors(this.rendPrev, this.pos, alpha).add(this.vis);
     r.rotation.y = this.prevYaw + wrapPi(this.yaw - this.prevYaw) * alpha;
     r.rotation.z = -this.tilt * 0.5;
+  }
+}
+
+/** blend pose `a` into `b` by t: root offset lerped, joint rotations nlerped */
+function blendPose(a: Float32Array, b: Float32Array, t: number): void {
+  for (let i = 0; i < 3; i++) b[i] = a[i] + (b[i] - a[i]) * t;
+  for (let o = 3; o < b.length; o += 4) {
+    const s = a[o] * b[o] + a[o + 1] * b[o + 1] + a[o + 2] * b[o + 2] + a[o + 3] * b[o + 3] < 0 ? -1 : 1;
+    const x = a[o] + (s * b[o] - a[o]) * t, y = a[o + 1] + (s * b[o + 1] - a[o + 1]) * t;
+    const z = a[o + 2] + (s * b[o + 2] - a[o + 2]) * t, w = a[o + 3] + (s * b[o + 3] - a[o + 3]) * t;
+    const l = Math.hypot(x, y, z, w) || 1;
+    b[o] = x / l; b[o + 1] = y / l; b[o + 2] = z / l; b[o + 3] = w / l;
   }
 }

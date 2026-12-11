@@ -6,6 +6,7 @@ import type { TriggerDef, TriggerSystem } from '@/modules/triggers';
 import { EditorCamera } from '@/modules/editor/EditorCamera';
 import { EditorShell } from '@/modules/editor/EditorShell';
 import { History } from '@/modules/editor/history/History';
+import { Outliner } from '@/modules/editor/Outliner';
 import { LightEditor } from '@/modules/editor/lights/LightEditor';
 import { LaraPane } from '@/modules/editor/panes/LaraPane';
 import { LookPane } from '@/modules/editor/panes/LookPane';
@@ -34,8 +35,11 @@ export interface EditorHost {
   flags: { god: boolean; showBoxes: boolean; hud: boolean };
   setInputMode(m: 'tank' | 'camera'): void;
   getInputMode(): 'tank' | 'camera';
-  onLoadFiles(files: File[]): void;
-  onLoadState(file: File): void;
+  onLoadLevel(files: File[]): void;
+  onLoadData(file: File): void;
+  onExportData(): void;
+  onToggleRecord(): void;
+  onLoadReplay(file: File): void;
 }
 
 /** The editor: window shell + light rig, triggers, Lara, look and tuning tabs + the free camera, with global undo and copy / paste. */
@@ -45,6 +49,7 @@ export class Editor {
   readonly triggers: TriggerEditor;
   readonly camera: EditorCamera;
   readonly history: History;
+  readonly outliner: Outliner;
   private laraPane: LaraPane;
   private lookPane: LookPane;
   private tuningPane: TuningPane;
@@ -54,23 +59,27 @@ export class Editor {
   private btn: Record<'undo' | 'redo' | 'copy' | 'paste', HTMLButtonElement>;
 
   constructor(private h: EditorHost) {
-    this.shell = new EditorShell({ onLoadFiles: h.onLoadFiles, onLoadState: h.onLoadState });
+    this.shell = new EditorShell({ onLoadLevel: h.onLoadLevel, onLoadData: h.onLoadData, onExportData: h.onExportData, onToggleRecord: h.onToggleRecord, onLoadReplay: h.onLoadReplay });
+    this.outliner = new Outliner(this.shell);
+    const listChanged = () => this.outliner.refresh();
     // every edit goes through these: the host does its job, then the history records the change
     const lightsEdited = () => { h.onLightsEdited(); this.history?.commit(); };
     const triggersEdited = () => { h.onTriggersEdited(); this.history?.commit(); };
     this.lights = new LightEditor({
       scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell,
       getLights: h.getLights, getAmbient: h.getAmbient, setAmbient: h.setAmbient,
-      getSpawnPoint: h.getViewPoint, onChanged: lightsEdited,
+      getSpawnPoint: h.getViewPoint, onChanged: lightsEdited, listChanged,
     });
     this.triggers = new TriggerEditor({
       scene: h.scene, camera: h.camera, canvas: h.canvas, shell: this.shell, triggers: h.triggers,
-      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: triggersEdited, flags: h.flags,
+      getViewPoint: h.getViewPoint, getLightIds: h.getLightIds, changed: triggersEdited, flags: h.flags, listChanged,
     });
     this.laraPane = new LaraPane({
       shell: this.shell, lara: h.lara, hooks: h.hooks, getViewPoint: h.getViewPoint, setSpawn: h.setSpawn, respawn: h.respawn,
       changed: triggersEdited, flags: h.flags, setInputMode: h.setInputMode, getInputMode: h.getInputMode,
     });
+    this.outliner.add(this.lights.outlinerSource());
+    this.outliner.add(this.triggers.outlinerSource());
     this.lookPane = new LookPane(this.shell, lightsEdited);
     this.tuningPane = new TuningPane(this.shell);
 
@@ -97,6 +106,15 @@ export class Editor {
   setStatus(msg: string): void { this.shell.setStatus(msg); }
   /** rebuild light visuals after a level load */
   syncLights(): void { this.lights.syncLights(); }
+  /** every pane redraws from the live data (level data was loaded); recorded as one undo step */
+  refreshAll(): void {
+    this.afterRestore(['lights', 'ambient', 'triggers', 'spawn', 'look', 'tuning']);
+    this.commitStep();
+  }
+  /** the record button follows the recorder */
+  setRecording(on: boolean): void { this.shell.setRecording(on); }
+  /** record what changed as its own undo step (a file loaded, not a drag) */
+  commitStep(): void { this.history.boundary(); this.history.commit(); this.outliner.refresh(); }
   /** a level was loaded: the current state is the new starting point, nothing to undo */
   resetHistory(): void { this.history.reset(); }
 

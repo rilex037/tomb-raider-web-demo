@@ -26,7 +26,7 @@ export function defaultRoom(): LevelContent {
       id: 'L1', type: 'point', pos: [0, 2.6, 0], hue: [1.0, 0.86, 0.62], intensity: 1.8, range: 11,
       cone: 36, penumbra: 0.3, yaw: 0, pitch: -90, shadows: true, beam: false, beamI: 0.5,
     }],
-    ambient: 0.15, sky: null, props: [],
+    ambient: 0.15, sky: null, props: [], images: [],
     spawn: new THREE.Vector3(0, gridGroundTop(m, xf, 0, 0, 2, 1.65), 0),
   };
 }

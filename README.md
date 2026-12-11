@@ -104,6 +104,12 @@ WAD; there is just no handler. Footstep / sound commands are emitted as hooks; n
   voxel DDA through the block grid (on by default). Lara samples the same solve at her position.
 - Surfaces steeper than 45° are not walkable: she slides.
 - Props (`.glb` items of a project) use the same object shader as Lara with the level's vertex solve; opaque parts block her.
+- Billboards (the image items of a project: trees …) are quads that turn around the vertical axis to face the camera (done on
+  the GPU, `level/shaders/billboard.*`), alpha cut-out, snapped to the same texture-cell grid as the level, lit by the rig
+  as free-standing points (no occlusion), no collision. The quad is 2 m tall × the picture's aspect, times the item's scale.
+- The chase camera looks at a velocity-filtered point on her drawn body (root + hips offset), so stairs, climbs and root snaps
+  do not jerk it; one wall ray pulls it in instantly and eases it back out. When it is close she dissolves (dithered, like
+  TR4's see-through Lara). The drawn pose blends the previous tick's pose into the current one, like her position.
 - Rendering defaults to native `devicePixelRatio`; the retro look comes from dithered sampling, triplanar projection and a
   world-anchored 16 cells/m dither grid, not a blurry canvas. Everything about the look is a setting (see Look below).
 
@@ -143,9 +149,15 @@ the selection).
   message, light, hook, launch, zone (noGrab, noJump, noClimb, noControl, slippery, speedScale, gravityScale). Fire on
   enter / exit / stay / action. Each firing is announced as hook `trigger` and the box's own hook name.
 - **Lara**: teleport to view centre, set spawn, respawn, heal, kill, god mode, control scheme, live hook log.
+- **Outliner** (above the tabs): one scrolling list of every object (lights, triggers; later enemies …) with a type filter.
+  Click a row to select it and open its tab; × deletes.
 - **Look**: the settings table above, live, with presets.
 - **Tuning**: every number in `lara/tuning.ts`, live; saved into `level.json`.
-- **load** a project zip or `level.bin` + `level.json`; **load state** replays a recording.
+- **Level**: *load level* opens a 3dcraft project `.zip` (or `level.bin` + `level.json`); the project's own lights are ignored.
+  *export level data* saves everything set up in the editor (lights, ambient, spawn, triggers, tuning, look, sky) as one
+  JSON; *load level data* applies such a file to the loaded level (one undo step). Old `level.json` sidecars load too.
+- **Replay**: *record* starts / stops a recording (the file downloads on stop, same as **R**); *load replay* plays one back.
+- Closing the editor (Tab) hands the mouse back to the game.
 
 ### Debug: record, replay, ghost
 
@@ -173,11 +185,13 @@ run that exercises it, drop `<name>.rec.json` (and its level) in `test/fixtures/
 
 - `level.bin`: the 3dcraft block-mesh record (version 2): RLE cells along the cheapest axis, corner offsets at 1/4096
   block, face paints. Byte-identical to 3dcraft's `poly/N.bin`.
+- level data (`lara-level-data`, written by *export level data*): `level` {key, blockScale, origin}, `ambient`, `laraSpawn`,
+  `lights`, `events` (triggers), `tuning`, `look`, `sky`. The older `level.json` below is a subset of it.
 - `level.json`: sidecar with `blockScale` (default 0.5 m), `origin`, `ambient`, `laraSpawn`, `lights`, `sky`, `events`
   (triggers), `tuning`.
-- 3dcraft project `.zip`: `scene.bin` (format 3). Block meshes become the level (the largest wins), lights become rig
-  lights, `mats/<name>/a.*` become per-face diffuse textures, model items become props. A `level.json` loaded together with
-  the zip adds lights, spawn, triggers and tuning.
+- 3dcraft project `.zip`: `scene.bin` (format 3). Block meshes become the level (the largest wins), lights are
+  ignored (the rig is built in the editor), `mats/<name>/a.*` become per-face diffuse textures, model items become props,
+  image items become billboards. Level data / a `level.json` loaded together with the zip adds lights, spawn, triggers and tuning.
 
 ## Assets and tools
 

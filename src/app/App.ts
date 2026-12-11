@@ -11,8 +11,15 @@ import { Hud } from '@/modules/hud';
 import { buildCourse } from '@/content/course';
 import { fetchFiles, parseLaunch } from '@/app/launch';
 import { loadLaraAssets } from '@/app/laraAssets';
+import { buildLevelData, parseLevelData, type ParsedLevelData } from '@/app/levelData';
 import { persistTriggers, restoreTriggers } from '@/app/triggerStore';
 
+
+function downloadText(name: string, text: string): void {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
 
 /**
  * Composition root. It builds the modules, connects them and runs the frame loop; every rule lives in a module:
@@ -113,8 +120,11 @@ export class App {
       flags: this.flags,
       setInputMode: (m) => { this.input.mode = m; },
       getInputMode: () => this.input.mode,
-      onLoadFiles: (files) => { void this.loadFiles(files); },
-      onLoadState: (file) => { void this.debug.loadFile(file); },
+      onLoadLevel: (files) => { void this.loadFiles(files); },
+      onLoadData: (file) => { void this.loadLevelData(file); },
+      onExportData: () => this.exportLevelData(),
+      onToggleRecord: () => this.debug.toggleRecord(),
+      onLoadReplay: (file) => { void this.debug.loadFile(file); },
     });
   }
 
@@ -181,6 +191,45 @@ export class App {
     this.editor.setStatus('test course loaded');
   }
 
+  /** apply level data (exported from this editor, or an old level.json) to the level that is loaded */
+  private async loadLevelData(file: File): Promise<void> {
+    try {
+      const d = parseLevelData(JSON.parse(await file.text()));
+      this.applyLevelData(d);
+      const same = !d.levelKey || d.levelKey === this.levelKey;
+      this.editor.setStatus(`level data loaded${d.lights ? ` · ${d.lights.length} lights` : ''}${d.events ? ` · ${d.events.length} triggers` : ''}` +
+        (same ? '' : ` — saved for "${d.levelKey}", this level is "${this.levelKey}"`));
+    } catch (error) {
+      this.editor.setStatus('load level data failed: ' + (error as Error).message);
+      console.error(error);
+    }
+  }
+
+  private applyLevelData(d: ParsedLevelData): void {
+    if (d.lights) { const a = this.level.lights; a.splice(0, a.length, ...d.lights); }
+    if (d.ambient !== undefined) this.level.ambient = d.ambient;
+    if (d.sky !== undefined) this.level.setSky(d.sky);
+    if (d.tuning) applyTuning(d.tuning);
+    if (d.look) look.set(d.look);
+    if (d.events) { this.triggers.set(d.events); persistTriggers(this.levelKey, this.triggers.defs); }
+    if (d.laraSpawn) { this.level.spawn.set(...d.laraSpawn); this.respawnPoint.copy(this.level.spawn); }
+    this.level.resolveLights();
+    this.editor.refreshAll();
+  }
+
+  /** everything set up in the editor for this level, as one JSON file */
+  private exportLevelData(): void {
+    const data = buildLevelData({
+      level: { key: this.levelKey, blockScale: this.level.xf.blockSize, origin: this.level.xf.origin.toArray() },
+      lights: this.level.lights, ambient: this.level.ambient, laraSpawn: this.level.spawn.toArray() as [number, number, number],
+      events: this.triggers.defs, tuning: JSON.parse(JSON.stringify(T)) as Record<string, unknown>, look: look.snapshot(), sky: this.level.skyDef,
+    });
+    const base = this.levelKey.replace(/[^\w.-]+/g, '_').replace(/\.zip.*$/i, '').slice(0, 40) || 'level';
+    downloadText(`level-data-${base}.json`, JSON.stringify(data, null, 1));
+    this.editor.setStatus(`exported level data (${data.lights.length} lights, ${data.events.length} triggers)`);
+    this.hud.toast('level data exported', 1.6);
+  }
+
   private enterLevel(): void { this.respawnPoint.copy(this.level.spawn); }
 
   /** the level's own triggers if it has any, else the ones last edited in this browser */
@@ -216,7 +265,11 @@ export class App {
     this.input.clearKeys();
     this.hud.showKeys(!on);
     if (on) { if (document.pointerLockElement) document.exitPointerLock(); }
-    else this.chase.snap();
+    else {
+      this.chase.snap();
+        const lock = this.stage.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      lock?.catch?.(() => { });
+    }
   }
 
   // ---------------------------------------------------------------- frame
@@ -255,7 +308,11 @@ export class App {
     // camera: free editor camera in the editor, TR chase camera in play
     if (!this.editor.active) this.chase.update(this.stage.camera, L, this.level.world, mouse, dt, this.input.mode === 'tank');
     this.editor.update(dt);
+    this.editor.setRecording(this.debug.recorder.active);
     const ghost = this.debug.ghostRig;
+    const play = !this.editor.active;
+    this.look.fadeNear(this.rig, this.stage.camera, dt, true, play);
+    if (ghost) this.look.fadeNear(ghost, this.stage.camera, dt, false, play);
     CharacterLook.applyShading(ghost ? [this.rig, ghost] : [this.rig], this.level.lights, this.stage.camera);
     this.updateHud(dt);
   }

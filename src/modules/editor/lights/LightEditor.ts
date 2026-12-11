@@ -4,6 +4,7 @@ import { TranslateGizmo, GIZ_SNAP } from '@/modules/editor/gizmo/TranslateGizmo'
 import { el, isTyping } from '@/modules/editor/ui/dom';
 import { LightGizmos } from '@/modules/editor/lights/LightGizmos';
 import type { EditorShell } from '@/modules/editor/EditorShell';
+import type { OutlinerSource } from '@/modules/editor/Outliner';
 
 // The light-rig editor. The game keeps running in realtime, the mouse comes free, and every light change
 // re-runs the gradient solve live. Lights are never three.js lights — they are entries in the rig the solve reads;
@@ -19,6 +20,7 @@ export interface LightEditorHost {
   getAmbient(): number;
   setAmbient(v: number): void;
   getSpawnPoint(): THREE.Vector3;      // surface in the middle of the view — where a new light lands
+  listChanged(): void;                 // the outliner list needs a redraw
   onChanged(): void;                   // something changed -> live re-solve
 }
 
@@ -30,7 +32,6 @@ export class LightEditor {
   private pane = el('div');
   private ambInput!: HTMLInputElement;
   private ambVal!: HTMLSpanElement;
-  private listEl = el('div');
   private propsEl = el('div');
   private posInputs: HTMLInputElement[] = [];
   private gizmos: LightGizmos;
@@ -118,7 +119,7 @@ export class LightEditor {
     bp.addEventListener('click', () => this.addLight('point'));
     bs.addEventListener('click', () => this.addLight('spot'));
     addRow.append(bp, bs);
-    p.append(addRow, el('h3', '', 'Lights'), this.listEl, el('h3', '', 'Properties'), this.propsEl);
+    p.append(addRow, el('h3', '', 'Properties'), this.propsEl);
     this.renderList();
     this.renderProps();
   }
@@ -181,19 +182,17 @@ export class LightEditor {
   }
 
   // ---------- list / properties ----------
-  private renderList(): void {
-    this.listEl.textContent = '';
-    for (const l of this.h.getLights()) {
-      const row = el('div', 'lrow' + (l.id === this.selected ? ' sel' : ''));
-      const dot = el('span', 'dot');
-      dot.style.background = `rgb(${Math.min(255, l.hue[0] * 255) | 0},${Math.min(255, l.hue[1] * 255) | 0},${Math.min(255, l.hue[2] * 255) | 0})`;
-      const del = el('button', 'del', '×');
-      del.addEventListener('click', (e) => { e.stopPropagation(); this.removeLight(l.id); });
-      row.append(dot, el('span', 'nm', this.lightName(l)), del);
-      row.addEventListener('click', () => this.select(l.id));
-      this.listEl.append(row);
-    }
-    if (this.h.getLights().length === 0) this.listEl.append(el('div', 'hint', 'no lights — add one above'));
+  /** the lights tell the outliner they changed; it redraws the one list */
+  private renderList(): void { this.h.listChanged(); }
+
+  /** what the outliner lists for lights */
+  outlinerSource(): OutlinerSource {
+    const rgb = (l: LightDef) => `rgb(${Math.min(255, l.hue[0] * 255) | 0},${Math.min(255, l.hue[1] * 255) | 0},${Math.min(255, l.hue[2] * 255) | 0})`;
+    return {
+      kind: 'light', tab: this.tab,
+      items: () => this.h.getLights().map((l) => ({ id: l.id, name: this.lightName(l), color: rgb(l) })),
+      selectedId: () => this.selected, select: (id) => this.select(id), remove: (id) => this.removeLight(id),
+    };
   }
 
   private slider(label: string, min: number, max: number, step: number, value: number, set: (v: number) => void): HTMLDivElement {

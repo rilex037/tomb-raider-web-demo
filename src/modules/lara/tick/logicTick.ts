@@ -9,7 +9,7 @@ import type { LaraController } from '@/modules/lara/LaraController';
 
 /** One fixed 30 Hz simulation tick: control (goal from input) → animation → collision (floor / walls) → bookkeeping. */
 export function logicTick(L: LaraController): void {
-  L.prevPos.copy(L.pos); L.prevYaw = L.yaw;
+  L.prevPos.copy(L.pos); L.rendPrev.copy(L.pos); L.prevYaw = L.yaw; L.prevAnim = L.anim; L.prevFrame = L.frame;
   L.ci = newCInfo();
   L.ci.radius = 100;
 

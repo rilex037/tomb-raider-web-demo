@@ -52,17 +52,19 @@ async function fromProject(zip: File, sc: Sidecar | null): Promise<{ content: Le
   const materials = new Map<string, THREE.Texture>();
   for (const [name, m] of pd.materialData) materials.set(name, await textureFromBytes(m.data, m.ext));
   const xf: LevelTransform = { origin: p.pos.clone(), blockSize: p.scale };
-  let lights: LightDef[] = pd.lights, ambient: number | null = null, spawn: THREE.Vector3 | null = null;
-  // a level.json next to the zip (saved from this editor) adds lights / spawn / triggers to the project
+  // the project's own lights are ignored: the rig is built in this editor (add them, or load saved level data)
+  let lights: LightDef[] = [], ambient: number | null = null, spawn: THREE.Vector3 | null = null;
+  // level data next to the zip (exported from this editor) brings lights / spawn / triggers with it
   if (sc) {
     if (Array.isArray(sc.lights) && (sc.lights as LightDef[]).length) lights = (sc.lights as unknown[]).map(normalizeLight);
     if (typeof sc.ambient === 'number') ambient = sc.ambient;
     const sp = vec3(sc.laraSpawn); if (sp) spawn = new THREE.Vector3(...sp);
   }
   return {
-    content: { model: PolyModel.fromRecord(p.record), xf, materials, lights, ambient, sky: pd.sky, props: pd.models, spawn },
+    content: { model: PolyModel.fromRecord(p.record), xf, materials, lights, ambient, sky: pd.sky, props: pd.models, images: pd.images, spawn },
     status: `loaded "${p.name}"${pd.polys.length > 1 ? ` (largest of ${pd.polys.length} block meshes)` : ''}` +
-      ` · ${materials.size} materials · ${pd.lights.length} lights · ${pd.models.length} props`,
+      ` · ${materials.size} materials · ${pd.models.length} props · ${pd.images.length} billboards` +
+      (pd.lights.length ? ` · ${pd.lights.length} project lights ignored` : ''),
   };
 }
 
@@ -77,7 +79,7 @@ async function fromBinAndJson(bin: File, json: File, sc: Sidecar): Promise<{ con
       lights: Array.isArray(sc.lights) ? (sc.lights as unknown[]).map(normalizeLight) : [],
       ambient: (sc.ambient as number | undefined) ?? null,
       sky: sc.sky && typeof sc.sky === 'object' ? (sc.sky as SkyDef) : null,
-      props: [],
+      props: [], images: [],
       spawn: sp ? new THREE.Vector3(...sp) : null,
     },
     status: `loaded ${bin.name} + ${json.name}`,

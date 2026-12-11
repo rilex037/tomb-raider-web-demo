@@ -112,6 +112,8 @@ export class Sky {
     this.mesh.frustumCulled = false; this.mesh.renderOrder = -1000; this.mesh.visible = false;
   }
 
+  get current(): SkyDef | null { return this.def; }
+
   /** null = no sky (sealed rooms, plain level.bin loads): the scene keeps its default background. */
   setDef(def: SkyDef | null, scene: THREE.Scene): void {
     this.def = def;

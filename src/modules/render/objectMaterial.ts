@@ -19,6 +19,7 @@ export function createObjectMaterial(baseTexture: THREE.Texture, source?: THREE.
       textureResolution: { value: new THREE.Vector2(128.0, 128.0) },
       alphaCutoff: { value: cutout },
       texelCenter: { value: 0 },
+      fadeAmount: { value: 0 },
     },
     vertexShader: objectVertexShader,
     fragmentShader: objectFragmentShader,

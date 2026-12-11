@@ -5,8 +5,14 @@ import { el, injectEditorCss } from '@/modules/editor/ui/dom';
  * Panes (lights, triggers, Lara, tuning) register themselves with addTab(); the shell knows nothing about them.
  */
 export interface ShellHost {
-  onLoadFiles(files: File[]): void;
-  onLoadState(file: File): void;
+  /** a level: a 3dcraft project .zip, or level.bin + level.json */
+  onLoadLevel(files: File[]): void;
+  /** level data exported from this editor (lights, triggers, spawn, tuning, look …) */
+  onLoadData(file: File): void;
+  onExportData(): void;
+  onToggleRecord(): void;
+  /** a recording to play back */
+  onLoadReplay(file: File): void;
 }
 
 export class EditorShell {
@@ -15,6 +21,9 @@ export class EditorShell {
   readonly extra = el('div');
   /** undo / redo / copy / paste buttons (filled by the Editor) */
   readonly toolbar = el('div', 'bar');
+  /** the single outliner (filled by the Editor) */
+  readonly outlinerHost = el('div');
+  private recBtn!: HTMLButtonElement;
   private tabBar = el('div', 'tabs');
   private tabs: Array<{ name: string; btn: HTMLButtonElement; pane: HTMLElement; cb?: (on: boolean) => void }> = [];
   private statusEl = el('div');
@@ -28,7 +37,7 @@ export class EditorShell {
     document.body.appendChild(this.panel);
     this.statusEl.id = 'lr-status'; this.statusEl.style.display = 'none';
     document.body.appendChild(this.statusEl);
-    this.panel.append(this.toolbar, this.tabBar, this.extra);
+    this.panel.append(this.toolbar, this.outlinerHost, this.tabBar, this.extra);
     this.panel.append(this.buildFooter(host));
   }
 
@@ -67,20 +76,33 @@ export class EditorShell {
 
   setStatus(msg: string): void { if (this.mode) this.statusEl.textContent = msg; }
 
+  /** the record button shows whether a recording is running */
+  setRecording(on: boolean): void { if (this.recBtn.classList.contains('on') === on) return; this.recBtn.textContent = on ? '■ stop rec' : '● record'; this.recBtn.classList.toggle('on', on); }
+
   private buildFooter(host: ShellHost): HTMLElement {
     const footer = el('footer');
-    const files = el('input'); files.type = 'file'; files.accept = '.bin,.json,.zip'; files.multiple = true; files.style.display = 'none';
-    files.addEventListener('change', () => {
-      const picked = [...files.files ?? []];
-      files.value = '';
-      if (picked.length) host.onLoadFiles(picked);
-    });
-    const state = el('input'); state.type = 'file'; state.accept = '.json'; state.style.display = 'none';
-    state.addEventListener('change', () => { const f = state.files?.[0]; state.value = ''; if (f) host.onLoadState(f); });
-    document.body.append(files, state);
-    const load = el('button', '', 'load'); load.addEventListener('click', () => files.click());
-    const loadState = el('button', '', 'load state'); loadState.addEventListener('click', () => state.click());
-    footer.append(load, loadState);
+    const picker = (accept: string, multiple: boolean, cb: (files: File[]) => void): HTMLInputElement => {
+      const inp = el('input'); inp.type = 'file'; inp.accept = accept; inp.multiple = multiple; inp.style.display = 'none';
+      inp.addEventListener('change', () => { const picked = [...inp.files ?? []]; inp.value = ''; if (picked.length) cb(picked); });
+      document.body.append(inp);
+      return inp;
+    };
+    const level = picker('.zip,.bin,.json', true, (f) => host.onLoadLevel(f));
+    const data = picker('.json', false, (f) => host.onLoadData(f[0]));
+    const replay = picker('.json', false, (f) => host.onLoadReplay(f[0]));
+    const btn = (label: string, title: string, fn: () => void): HTMLButtonElement => {
+      const b = el('button', '', label); b.title = title; b.addEventListener('click', fn); return b;
+    };
+    const grid = (...b: HTMLButtonElement[]): HTMLElement => { const d = el('div', 'bar'); d.append(...b); return d; };
+    this.recBtn = btn('● record', 'start / stop recording a run (R); the file downloads when you stop', () => host.onToggleRecord());
+    footer.append(
+      el('h3', '', 'Level'),
+      grid(btn('load level', '3dcraft project .zip (or level.bin + level.json). The project\'s own lights are ignored.', () => level.click())),
+      grid(btn('load level data', 'apply exported level data (lights, triggers, spawn, tuning, look) to the loaded level', () => data.click()),
+        btn('export level data', 'save everything set up in the editor as one JSON file', () => host.onExportData())),
+      el('h3', '', 'Replay'),
+      grid(this.recBtn, btn('load replay', 'play back a recording', () => replay.click())),
+    );
     return footer;
   }
 }

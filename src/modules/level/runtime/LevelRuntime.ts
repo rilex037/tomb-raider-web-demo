@@ -3,11 +3,12 @@ import { look } from '@/modules/look';
 import { buildLevelMesh, type LevelMesh } from '@/modules/level/levelmesh';
 import { solve, lightAt, normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
 import { PolyModel } from '@/modules/level/poly';
-import { Sky } from '@/modules/level/sky';
+import { Sky, type SkyDef } from '@/modules/level/sky';
 import { CollisionWorld } from '@/modules/level/collision/CollisionWorld';
 import { triMeshFromLevelMesh } from '@/modules/level/collision/fromLevelMesh';
 import type { TriMesh } from '@/modules/level/collision/TriMesh';
 import { gridGroundTop } from '@/modules/level/runtime/ground';
+import { Billboards } from '@/modules/level/runtime/Billboards';
 import { Props, type PropMaterialFactory } from '@/modules/level/runtime/Props';
 import { loadTexture } from '@/modules/level/runtime/textures';
 import { defaultRoom } from '@/modules/level/runtime/defaultRoom';
@@ -36,6 +37,7 @@ export class LevelRuntime {
 
   private scene: THREE.Scene;
   private props: Props;
+  private billboards: Billboards;
   private mesh: LevelMesh | null = null;
   private tris: TriMesh | null = null;
   private materials = new Map<string, THREE.Texture>();
@@ -46,6 +48,7 @@ export class LevelRuntime {
   constructor(private deps: LevelRuntimeDeps) {
     this.scene = deps.scene;
     this.props = new Props(deps.scene, deps.createPropMaterial);
+    this.billboards = new Billboards(deps.scene);
     this.scene.add(this.sky.mesh);
   }
 
@@ -66,11 +69,16 @@ export class LevelRuntime {
     this.sky.setDef(c.sky, this.scene);
     this.rebuildMesh();   // collision triangles must exist before the spawn lookup
     const failed = await this.props.build(c.props);   // glbs from the project (none for level.bin loads / the default room)
+    failed.push(...await this.billboards.build(c.images));   // image items: camera-facing billboards (trees)
     this.spawn.copy(c.spawn ?? new THREE.Vector3(0, this.groundTopAt(0, 0, 2, 1.65), 0));
     this.rebuildWorld();
     this.resolveLights();
     return failed;
   }
+
+  /** the sky as loaded / set (null = none) */
+  get skyDef(): SkyDef | null { return this.sky.current; }
+  setSky(def: SkyDef | null): void { this.sky.setDef(def, this.scene); }
 
   // ---------- light ----------
   /** Live gradient solve — call on every light change; heavy levels auto-throttle. */
@@ -84,6 +92,7 @@ export class LevelRuntime {
       const blend = look.settings.lightBlend;   // how overlapping lights combine (Look tab)
       this.mesh.applyLight(solve(this.model, this.lights, this.ambient, this.xf, blend));
       this.props.relight(this.model, this.xf, this.lights, this.ambient, blend);
+      this.billboards.relight(this.lights, this.ambient, blend);
     }, delay);
   }
 

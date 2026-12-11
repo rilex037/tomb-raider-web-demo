@@ -16,6 +16,10 @@ const { look } = await import('../src/modules/look');
 const { defaultRoom } = await import('../src/modules/level/runtime/defaultRoom');
 import type { LightDef } from '../src/modules/level';
 
+const { loadProject } = await import('../src/modules/level');
+const { buildLevelData, parseLevelData } = await import('../src/app/levelData');
+import { readFileSync } from 'node:fs';
+
 let n = 0;
 const ok = (name: string) => { n++; console.log('ok   ' + name); };
 
@@ -125,6 +129,40 @@ const ok = (name: string) => { n++; console.log('ok   ' + name); };
   assert.ok(Math.abs(look.uniforms.uLookFogColor.value.y - 128 / 255) < 1e-9);
   look.reset();
   ok('look: clamping, validation, shared uniforms');
+}
+
+// ---------- project images = billboards ----------
+{
+  const b = readFileSync(new URL('./fixtures/aaa.zip', import.meta.url));
+  const pd = await loadProject(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer);
+  assert.equal(pd.images.length, 1);
+  const im = pd.images[0];
+  assert.equal(im.ext, 'png'); assert.ok(im.data.length > 1000);
+  assert.ok(Math.abs(im.pos.x + 11.23) < 0.01 && Math.abs(im.scale.x - 9.6758) < 0.001);
+  assert.equal(pd.models.length, 1);
+  ok('project: image items load as billboards (png blob, placement), models unaffected');
+}
+
+// ---------- level data ----------
+{
+  const light = (id: string, off?: number) => ({ id, type: 'point', pos: [1, 2, 3], hue: [1, 0.5, 0.2], intensity: off === undefined ? 1.5 : 0, range: 8, cone: 36, penumbra: 0.3, yaw: 0, pitch: 0, shadows: true, beam: false, beamI: 0.5, ...(off === undefined ? {} : { _off: off }) }) as unknown as LightDef;
+  const data = buildLevelData({
+    level: { key: 'k', blockScale: 1, origin: [0, 0, 0] }, lights: [light('L1'), light('L2', 2.5)], ambient: 0.2,
+    laraSpawn: [1, 2, 3], events: [{ id: 'T1', name: 'a', kind: 'zone', enabled: true, pos: [0, 0, 0], size: [1, 1, 1] } as never],
+    tuning: { maxHealth: 100 }, look: { ...look.settings }, sky: null,
+  });
+  assert.equal(data.lights[1].intensity, 2.5);
+  assert.ok(!('_off' in data.lights[1]));
+  const back = parseLevelData(JSON.parse(JSON.stringify(data)));
+  assert.equal(back.lights!.length, 2); assert.equal(back.ambient, 0.2); assert.deepEqual(back.laraSpawn, [1, 2, 3]);
+  assert.equal(back.events!.length, 1); assert.equal(back.levelKey, 'k'); assert.equal(back.look!.lightBlend, 'max');
+  assert.deepEqual(parseLevelData({ lights: [] }).lights, []);
+  assert.throws(() => parseLevelData({ nothing: 1 }));
+  assert.throws(() => parseLevelData({ format: 'lara-rec', lights: [] }));
+  assert.throws(() => parseLevelData([]));
+  const legacy = parseLevelData({ lights: [{ ...light('L9'), mul: 2 }] });
+  assert.equal(legacy.lights![0].intensity, 3);
+  ok('level data: export → parse round trip, switched-off lights, legacy files, bad files rejected');
 }
 
 console.log(`${n} editor tests passed`);

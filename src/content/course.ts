@@ -83,7 +83,7 @@ export function buildCourse(): { level: LevelContent; triggers: TriggerDef[] } {
   add('kill', [48, -9.5, 10], [60, 1, 14], (d) => { d.name = 'pit floor'; });
   return {
     level: {
-      model: m, xf: { origin, blockSize: BS }, materials: new Map(), lights, ambient: 0.3, sky: null, props: [],
+      model: m, xf: { origin, blockSize: BS }, materials: new Map(), lights, ambient: 0.3, sky: null, props: [], images: [],
       spawn: new THREE.Vector3(0, 0.05, 0),
     },
     triggers: T,

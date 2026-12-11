@@ -12,6 +12,10 @@ import type { CollisionPort } from '@/modules/lara/ports';
  */
 export interface LookInput { dx: number; dy: number; wheel: number; }
 
+const BETA = 0.2;         // velocity gain: higher = less lag on slopes, more overshoot at stops
+const TAU = 0.06;         // time constant (s): lower = tighter, higher = smoother
+const STAND_HIPS = 0.87;  // hips height in the standing pose (m)
+
 const MOVING = new Set<number>([ST.WALK, ST.RUN, ST.BACK, ST.SLIDE, ST.SLIDE_BACK]);
 
 export class ChaseCamera {
@@ -19,10 +23,13 @@ export class ChaseCamera {
   pitch = THREE.MathUtils.degToRad(T.cameraPitch);   // + = looking down
   dist = T.cameraDistance;
   autoCenter = true;
-  private pos = new THREE.Vector3();
-  private target = new THREE.Vector3();
+  private armLen = 0;
   private idle = 0;          // seconds since the last mouse movement
   private ready = false;
+  private tp = new THREE.Vector3();
+  private vel = new THREE.Vector3();
+  private meas = new THREE.Vector3();
+  private res = new THREE.Vector3();
 
   update(cam: THREE.PerspectiveCamera, lara: LaraController, world: CollisionPort | null, mouse: LookInput, dt: number, recenter: boolean): void {
     this.applyMouse(mouse, dt);
@@ -38,7 +45,22 @@ export class ChaseCamera {
     }
 
     const rp = lara.rig.root.position;      // interpolated: the camera must follow what is drawn, not the 30 Hz sim position
-    const look = new THREE.Vector3(rp.x, rp.y + T.cameraHeight + h.look, rp.z);
+    // one filter for all movement: a velocity-tracking filter on where she is drawn (root + hips offset)
+    const hp = lara.rig.joints[0].position, ry = lara.rig.root.rotation.y;
+    this.meas.set(
+      rp.x + hp.x * Math.cos(ry) + hp.z * Math.sin(ry),
+      rp.y + hp.y - STAND_HIPS + T.cameraHeight + h.look,
+      rp.z - hp.x * Math.sin(ry) + hp.z * Math.cos(ry),
+    );
+    if (!this.ready || this.meas.distanceTo(this.tp) > 4) { this.tp.copy(this.meas); this.vel.set(0, 0, 0); }
+    else {
+      const a = 1 - Math.exp(-dt / TAU), b = BETA * (a * a) / (2 - a);
+      this.tp.addScaledVector(this.vel, dt);
+      this.res.subVectors(this.meas, this.tp);
+      this.tp.addScaledVector(this.res, a);
+      this.vel.addScaledVector(this.res, b / Math.max(dt, 1e-3));
+    }
+    const look = this.tp.clone();
     const pitch = THREE.MathUtils.clamp(this.pitch + h.pitch, -0.5, 1.4);
     const dist = this.dist * h.dist;
     const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch));
@@ -48,18 +70,14 @@ export class ChaseCamera {
       const hit = world.ray(look.x, look.y, look.z, back.x, back.y, back.z, dist + 0.3);
       if (hit) t = Math.max(0.45, hit.t - 0.3);
     }
-    const desired = look.clone().addScaledVector(dir, -t);
-    if (!this.ready) { this.pos.copy(desired); this.target.copy(look); this.ready = true; }
-    const k = 1 - Math.exp(-14 * dt);
-    // pull in instantly (never clip), ease out
-    const closer = desired.distanceTo(look) < this.pos.distanceTo(look);
-    this.pos.lerp(desired, closer ? 1 : k);
-    this.target.lerp(look, 1 - Math.exp(-20 * dt));
-    cam.position.copy(this.pos);
-    cam.lookAt(this.target);
+    // the look point is already filtered; only the wall distance eases here (in instantly, out slowly)
+    if (!this.ready) { this.armLen = t; this.ready = true; }
+    this.armLen = t < this.armLen ? t : this.armLen + (t - this.armLen) * (1 - Math.exp(-14 * dt));
+    cam.position.copy(look).addScaledVector(dir, -this.armLen);
+    cam.lookAt(look);
   }
 
-  /** forget the smoothed position (after a warp / mode switch) */
+  /** forget the filter state (after a warp / mode switch) */
   snap(): void { this.ready = false; }
 
   private applyMouse(mouse: LookInput, dt: number): void {

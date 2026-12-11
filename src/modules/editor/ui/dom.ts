@@ -34,6 +34,7 @@ export const EDITOR_CSS = `
 #lr-panel .nm{flex:1}
 #lr-panel .del{border:none;background:none;color:#8d7f63;padding:0 4px}
 #lr-panel .del:hover{color:#e6b3b3}
+#lr-panel .outl{max-height:190px;overflow-y:auto;border:1px solid #3a3122;border-radius:3px;padding:2px;margin-bottom:4px}
 #lr-panel .tabs{display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap}
 #lr-panel select,#lr-panel input[type=text]{background:#241e14;border:1px solid #4a3f28;color:#e6dcc2;border-radius:3px;padding:1px 4px;font:inherit;max-width:150px}
 #lr-panel .hint{color:#8d7f63;margin-top:10px;font-size:11px}

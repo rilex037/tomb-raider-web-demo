@@ -28,6 +28,19 @@ export class CharacterLook {
     for (const m of target.materials) (m.uniforms.lightColor.value as THREE.Vector3).set(rgb[0], rgb[1], rgb[2]);
   }
 
+  private fade = 0;
+
+  /** dissolve Lara when the camera is right on top of her: solid at 1.0 m, most gone at 0.55 m; `eased` smooths the player's value */
+  fadeNear(target: LookTarget, cam: THREE.Camera, dt: number, eased: boolean, enabled = true): void {
+    const p = target.root.position;
+    const d = Math.hypot(cam.position.x - p.x, cam.position.y - (p.y + 1.1), cam.position.z - p.z);
+    const t = Math.min(1, Math.max(0, (d - 0.55) / 0.45));
+    const want = enabled ? 0.7 * (1 - t * t * (3 - 2 * t)) : 0;
+    let v = want;
+    if (eased) { this.fade += (want - this.fade) * (1 - Math.exp(-14 * dt)); v = this.fade; }
+    for (const m of target.materials) m.uniforms.fadeAmount.value = v < 0.01 ? 0 : v;
+  }
+
   /** dominant light direction (view space) + texture quantisation */
   static applyShading(targets: LookTarget[], lights: LightDef[], cam: THREE.PerspectiveCamera): void {
     cam.updateMatrixWorld();

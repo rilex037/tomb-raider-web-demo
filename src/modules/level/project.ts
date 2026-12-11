@@ -13,6 +13,9 @@ import { applyAtmo, defaultSky, type SkyDef } from '@/modules/level/sky';
 //                 mats/<name>/a.<ext>        ->  diffuse textures (albedo as diffuse)
 //                 kind 0 (model) items   ->  props: the .glb blob + its placement (pos / quat / scale + the
 //                                            inner normalising node), rendered with the Lara object shader
+//                 kind 1 (image) items   ->  billboards: the image blob (png) on a quad that turns to face the camera
+//                                            around the vertical axis (trees …), alpha cut-out, never occluded
+//                 kind 3 (light) items   ->  parsed, but the loader ignores them (the rig is built in this editor)
 // What is ignored: images, masks, env, camera, pose data — the Lara project is a
 // consumer of the level geometry, not a 3dcraft replacement.
 
@@ -28,9 +31,22 @@ export interface ProjectModel {
   file: string;                // blob/<hash>.glb
   data: Uint8Array;
 }
+/** An image item: a billboard. World placement = T(pos) R(quat) S(scale) · T(innerPos) S(innerScale) of a 2 m tall quad. */
+export interface ProjectImage {
+  name: string;
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  scale: THREE.Vector3;
+  innerPos: THREE.Vector3;
+  innerScale: THREE.Vector3;
+  file: string;                // blob/<hash>.png
+  ext: string;
+  data: Uint8Array;
+}
 export interface ProjectData {
   polys: ProjectPoly[];
   models: ProjectModel[];
+  images: ProjectImage[];
   lights: LightDef[];
   materialData: Map<string, { ext: string; data: Uint8Array }>;  // material name -> albedo bytes
   materialNames: string[];
@@ -86,6 +102,7 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
   // objects, in outliner order
   const polys: ProjectPoly[] = [];
   const models: ProjectModel[] = [];
+  const images: ProjectImage[] = [];
   const lights: LightDef[] = [];
   const total = r.int();
   for (let n = 0; n < total; n++) {
@@ -123,7 +140,7 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
         shadows: true,                           // occluded by default (can be turned off per light in the editor)
         beam, beamI,
       });
-    } else if (kind === 0 || kind === 1) {      // model / image: skip the payload
+    } else if (kind === 0 || kind === 1) {      // model / image
       const innerPos = new THREE.Vector3(r.f32(), r.f32(), r.f32());
       const innerScale = new THREE.Vector3(r.f32(), r.f32(), r.f32());
       if (kind === 1) r.str();                   // image name
@@ -135,9 +152,12 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
         const nV = r.int();
         for (let j = 0; j < nV; j++) r.f32();
       }
-      const bytes = kind === 0 ? zip.get(file) : undefined;
-      if (bytes && /\.(glb|gltf)$/i.test(file)) {
-        models.push({ name, pos, quat, scale: new THREE.Vector3(sx, sy, sz), innerPos, innerScale, file, data: bytes });
+      const bytes = zip.get(file);
+      const scale = new THREE.Vector3(sx, sy, sz);
+      if (bytes && kind === 0 && /\.(glb|gltf)$/i.test(file)) {
+        models.push({ name, pos, quat, scale, innerPos, innerScale, file, data: bytes });
+      } else if (bytes && kind === 1 && /\.(png|jpe?g|webp)$/i.test(file)) {
+        images.push({ name, pos, quat, scale, innerPos, innerScale, file, ext: file.slice(file.lastIndexOf('.') + 1).toLowerCase(), data: bytes });
       }
     }
   }
@@ -149,7 +169,7 @@ export async function loadProject(data: ArrayBuffer): Promise<ProjectData> {
     else throw new Error(`scene.bin has unknown trailing data "${tag}" — format mismatch`);
   }
   if (!r.end) throw new Error('scene.bin has trailing data — format mismatch');
-  return { polys, models, lights, materialData, materialNames, sky };
+  return { polys, models, images, lights, materialData, materialNames, sky };
 }
 
 /** The block mesh a project is played on: the one with the biggest record (for now the largest wins). */

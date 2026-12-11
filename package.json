@@ -1,6 +1,6 @@
 {
   "name": "lara-web",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tomb Raider engine rebuilt for the web: Lara, block-grid levels, TR light rig",
   "license": "MIT",
   "type": "module",

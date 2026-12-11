@@ -34,6 +34,9 @@ export class History {
     this.last = this.capture();
   }
 
+  /** the next commit starts a new undo step even without a click or key press (a file was loaded) */
+  boundary(): void { this.gesture++; }
+
   get undoCount(): number { return this.undoStack.length; }
   get redoCount(): number { return this.redoStack.length; }
   onChange(fn: () => void): void { this.listeners.push(fn); }

@@ -4,8 +4,10 @@ import { TranslateGizmo } from '@/modules/editor/gizmo/TranslateGizmo';
 import { el, isTyping } from '@/modules/editor/ui/dom';
 import { TRIGGER_KINDS, renderTriggerProps, syncPositionInputs } from '@/modules/editor/triggers/TriggerProps';
 import type { EditorShell } from '@/modules/editor/EditorShell';
+import type { OutlinerSource } from '@/modules/editor/Outliner';
 
 export interface TriggerEditorHost {
+  listChanged(): void;                 // the outliner list needs a redraw
   scene: THREE.Scene; camera: THREE.PerspectiveCamera; canvas: HTMLCanvasElement;
   shell: EditorShell;
   triggers: TriggerSystem;
@@ -23,7 +25,6 @@ export class TriggerEditor {
   readonly kind = 'trigger' as const;
   readonly tab = 'Triggers';
   private pane = el('div');
-  private list = el('div');
   private props = el('div');
   private selected: string | null = null;
   private visuals = new Map<string, Visual>();
@@ -205,7 +206,7 @@ export class TriggerEditor {
       });
       grid.append(b);
     }
-    this.pane.append(grid, el('h3', '', 'Triggers'), this.list, el('h3', '', 'Properties'), this.props);
+    this.pane.append(grid, el('h3', '', 'Properties'), this.props);
     const sn = el('div', 'row'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = true;
     cb.addEventListener('change', () => { this.snap = cb.checked; });
     sn.append(el('label', '', 'snap 0.25 m'), cb); this.pane.append(sn);
@@ -215,18 +216,17 @@ export class TriggerEditor {
     this.pane.append(el('div', 'hint', 'Boxes watch Lara\'s body centre. Hooks: app.hooks.on("trigger", e => …) or on("<your hook name>", …)'));
   }
 
-  private renderList(): void {
-    this.list.textContent = '';
-    for (const d of this.h.triggers.defs) {
-      const row = el('div', 'lrow' + (d.id === this.selected ? ' sel' : ''));
-      const dot = el('span', 'dot'); dot.style.background = '#' + KIND_COLOR[d.kind].toString(16).padStart(6, '0');
-      const del = el('button', 'del', '×');
-      del.addEventListener('click', (e) => { e.stopPropagation(); this.h.triggers.remove(d.id); if (this.selected === d.id) this.select(null); this.h.changed(); });
-      row.append(dot, el('span', 'nm', d.name + (d.enabled ? '' : ' (off)')), del);
-      row.addEventListener('click', () => this.select(d.id));
-      this.list.append(row);
-    }
-    if (!this.h.triggers.defs.length) this.list.append(el('div', 'hint', 'none yet'));
+  /** the triggers tell the outliner they changed; it redraws the one list */
+  private renderList(): void { this.h.listChanged(); }
+
+  /** what the outliner lists for triggers */
+  outlinerSource(): OutlinerSource {
+    return {
+      kind: 'trigger', tab: this.tab,
+      items: () => this.h.triggers.defs.map((d) => ({ id: d.id, name: d.name + (d.enabled ? '' : ' (off)'), color: '#' + KIND_COLOR[d.kind].toString(16).padStart(6, '0') })),
+      selectedId: () => this.selected, select: (id) => this.select(id),
+      remove: (id) => { this.h.triggers.remove(id); if (this.selected === id) this.select(null); this.h.changed(); },
+    };
   }
 
   private renderProps(): void {

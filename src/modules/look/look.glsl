@@ -20,6 +20,17 @@ float lookBayer(vec2 fc) {
   return (v + 0.5) / 16.0;
 }
 
+// 8x8 Bayer (64 levels): used for the see-through fade of a character, finer than the 4x4 used for colour
+float lookBayer8(vec2 fc) {
+  vec2 p = mod(floor(fc), 8.0);
+  float v = 0.0;
+  for (int i = 0; i < 3; i++) {
+    vec2 b = mod(floor(p / exp2(float(i))), 2.0);
+    v = v * 4.0 + 2.0 * abs(b.x - b.y) + b.y;
+  }
+  return (v + 0.5) / 64.0;
+}
+
 vec3 lookQuant(vec3 c, float levels) {
   float n = levels - 1.0;
   float t = (lookBayer(gl_FragCoord.xy) - 0.5) * uLookDither;
