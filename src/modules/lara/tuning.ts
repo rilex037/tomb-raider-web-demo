@@ -21,6 +21,7 @@ export const T = {
   crouchClearance: 1.0,    // m — minimum clearance to crouch / crawl (your table)
   lowCeilingClimb: true,   // vault / pull up onto a ledge whose ceiling is only crouch-high, and end crouched (TR itself refuses the standing climb)
   hangClearance: 0.5,      // m — free space above a ledge to hook the fingers over it
+  grabReachAhead: 0.25,    // m — how far in front of her body (radius 0.195 m) a wall may be for a REACH / jump-up ledge grab. OpenLara: 128 u = 0.25 m (≈0.445 m from her centre). Raise it for a more forgiving long jump
   grabTolerance: 0.12,     // m — extra window when testing "hands crossed the ledge this tick"
 
   // slopes on a mesh (TR floor data stores 2-click vs 3-click slants; a mesh gives a continuous angle)

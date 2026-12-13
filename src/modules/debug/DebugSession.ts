@@ -27,11 +27,14 @@ export interface DebugSessionDeps extends GhostDeps {
  */
 export class DebugSession {
   readonly recorder = new Recorder();
-  private ghost: Ghost;
+  /** ghosts[0] plays single replays; "play all" uses one ghost per recording */
+  private ghosts: Ghost[] = [];
+  /** play-all: the recordings being played, parallel to `ghosts` */
+  private crowd: Array<{ name: string; rec: RecFile; ghost: Ghost; finished: boolean; diverged: boolean }> = [];
   private last: RecFile | null = null;
 
   constructor(private d: DebugSessionDeps) {
-    this.ghost = new Ghost(d);
+    this.ghosts.push(new Ghost(d));
     document.addEventListener('keydown', (e) => {
       if (isTyping(e) || e.repeat) return;
       if (e.code === 'KeyP' && this.last) this.startReplay(this.last);
@@ -39,21 +42,49 @@ export class DebugSession {
     });
   }
 
-  get ghostRig(): GhostRig | null { return this.ghost.visibleRig; }
+  /** every ghost rig that is currently on screen (for fading and shading) */
+  get ghostRigs(): GhostRig[] {
+    const out: GhostRig[] = [];
+    for (const g of this.ghosts) { const r = g.visibleRig; if (r) out.push(r); }
+    return out;
+  }
+
+  /** a play-all run is going */
+  get playingAll(): boolean { return this.crowd.length > 0; }
 
   /** call once per rendered frame after Lara ticked */
   frame(dt: number, input: LaraInput, enabled: boolean, camYaw: number): void {
     if (this.recorder.active) this.recorder.frame(dt, input, enabled, this.d.lara, camYaw);
   }
 
-  /** advance the ghost; call every frame */
+  /** advance the ghosts; call every frame */
   step(dt: number): void {
-    if (!this.ghost.active) return;
-    const done = this.ghost.step(dt);
-    const p = this.ghost.position!;
-    const rig = this.ghost.visibleRig;
-    if (rig) for (const m of rig.materials) (m.uniforms.lightColor.value as THREE.Vector3).set(...this.d.lightAt(p));
-    if (done) { this.d.toast(done.report(), 4); this.ghost.stop(); }
+    if (this.crowd.length) { this.stepCrowd(dt); return; }
+    const ghost = this.ghosts[0];
+    if (!ghost.active) return;
+    const done = ghost.step(dt);
+    this.light(ghost);
+    if (done) { this.d.toast(done.report(), 4); ghost.stop(); }
+  }
+
+  private light(ghost: Ghost): void {
+    const rig = ghost.visibleRig, p = ghost.position;
+    if (rig && p) for (const m of rig.materials) (m.uniforms.lightColor.value as THREE.Vector3).set(...this.d.lightAt(p));
+  }
+
+  private stepCrowd(dt: number): void {
+    for (const c of this.crowd) {
+      const done = c.ghost.step(dt);
+      this.light(c.ghost);
+      if (!done) continue;
+      if (!c.finished) { c.finished = true; c.diverged = done.firstDiverge >= 0; }   // only the first run is judged
+      if (this.crowd.some((o) => !o.finished)) c.ghost.start(c.rec);   // keep moving until the longest recording has finished once
+    }
+    if (this.crowd.some((c) => !c.finished)) return;
+    const bad = this.crowd.filter((c) => c.diverged).map((c) => c.name);
+    const msg = bad.length ? `all ${this.crowd.length} replays finished — DIVERGED: ${bad.join(', ')}` : `all ${this.crowd.length} replays finished — every one identical to its recording`;
+    this.d.toast(msg, 5); this.d.status(msg);
+    this.stopAll();
   }
 
   /** top-strip lines for the HUD */
@@ -61,8 +92,14 @@ export class DebugSession {
     const lines: string[] = [];
     const r = this.recorder;
     if (r.active) lines.push(`● REC  ${r.seconds.toFixed(1)} s  ${r.frameCount} frames`);
-    const g = this.ghost.active;
-    if (g) lines.push(`▶ REPLAY  ${g.time.toFixed(1)} / ${g.duration.toFixed(1)} s  err ${g.err.toFixed(2)} m`);
+    if (this.crowd.length) {
+      const t = Math.max(...this.crowd.map((c) => c.ghost.active?.time ?? 0));
+      const bad = this.crowd.filter((c) => c.diverged).length;
+      lines.push(`▶ REPLAY ALL  ${this.crowd.filter((c) => c.finished).length} / ${this.crowd.length} done  ${t.toFixed(1)} s` + (bad ? `  ${bad} diverged` : ''));
+    } else {
+      const g = this.ghosts[0].active;
+      if (g) lines.push(`▶ REPLAY  ${g.time.toFixed(1)} / ${g.duration.toFixed(1)} s  err ${g.err.toFixed(2)} m`);
+    }
     return lines;
   }
 
@@ -93,8 +130,30 @@ export class DebugSession {
     }
   }
 
+  /** play several recordings at once, each with its own ghost, all in real time; the level must be the one they were recorded on */
+  playAll(recs: Array<{ name: string; rec: RecFile }>): void {
+    this.stopAll();
+    if (!recs.length) { this.d.status('play all: no recordings found'); return; }
+    while (this.ghosts.length < recs.length) this.ghosts.push(new Ghost(this.d));
+    this.crowd = recs.map(({ name, rec }, i) => {
+      this.ghosts[i].start(rec);
+      return { name, rec, ghost: this.ghosts[i], finished: false, diverged: false };
+    });
+    const key = this.d.levelKey();
+    const other = recs.filter(({ rec }) => rec.level.key !== key).length;
+    const msg = `playing ${recs.length} recordings at once` + (other ? ` — ${other} were recorded on another level than "${key}"` : '');
+    this.d.status(msg); this.d.toast(msg, 3);
+  }
+
+  /** remove every ghost and end a play-all run */
+  stopAll(): void {
+    for (const g of this.ghosts) g.stop();
+    this.crowd = [];
+  }
+
   startReplay(rec: RecFile): void {
-    this.ghost.start(rec);
+    this.stopAll();
+    this.ghosts[0].start(rec);
     const key = this.d.levelKey();
     const msg = `replaying ${rec.summary?.frames ?? rec.frames.length} frames` + (rec.level.key === key ? '' : ` — recorded on "${rec.level.key}", this is "${key}"`);
     this.d.status(msg); this.d.toast(msg, 2.5);

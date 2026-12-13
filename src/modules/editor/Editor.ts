@@ -42,6 +42,7 @@ export interface EditorHost {
   onExportData(): void;
   onToggleRecord(): void;
   onLoadReplay(file: File): void;
+  onTogglePlayAll(): void;
 }
 
 /** The editor: window shell + light rig, triggers, Lara, look and tuning tabs + the free camera, with global undo and copy / paste. */
@@ -63,7 +64,7 @@ export class Editor {
   private btn: Record<'undo' | 'redo' | 'copy' | 'paste', HTMLButtonElement>;
 
   constructor(private h: EditorHost) {
-    this.shell = new EditorShell({ onLoadLevel: h.onLoadLevel, onLoadData: h.onLoadData, onExportData: h.onExportData, onToggleRecord: h.onToggleRecord, onLoadReplay: h.onLoadReplay });
+    this.shell = new EditorShell({ onLoadLevel: h.onLoadLevel, onLoadData: h.onLoadData, onExportData: h.onExportData, onToggleRecord: h.onToggleRecord, onLoadReplay: h.onLoadReplay, onTogglePlayAll: h.onTogglePlayAll });
     this.outliner = new Outliner(this.shell, this.area);
     const listChanged = () => this.outliner.refresh();
     // every edit goes through these: the host does its job, then the history records the change
@@ -117,6 +118,7 @@ export class Editor {
   }
   /** the record button follows the recorder */
   setRecording(on: boolean): void { this.shell.setRecording(on); }
+  setPlayingAll(on: boolean): void { this.shell.setPlayingAll(on); }
   /** record what changed as its own undo step (a file loaded, not a drag) */
   commitStep(): void { this.history.boundary(); this.history.commit(); this.outliner.refresh(); }
   /** a level was loaded: the current state is the new starting point, nothing to undo */

@@ -170,7 +170,7 @@ the selection).
 ## Testing
 
 ```
-npm test               replay test/fixtures/aaa.rec.json on aaa.zip, headless; fail on the first different frame
+npm test               replay every test/fixtures/*.rec.json on aaa.zip, headless, plus the editor tests; fail on the first different frame
 npm run test:update    rewrite the golden file after an INTENTIONAL gameplay change
 npm run replay -- <level.zip> <recording.json>
 ```

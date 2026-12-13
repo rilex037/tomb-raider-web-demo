@@ -13,6 +13,8 @@ export interface ShellHost {
   onToggleRecord(): void;
   /** a recording to play back */
   onLoadReplay(file: File): void;
+  /** play every regression recording at once, or stop that run */
+  onTogglePlayAll(): void;
 }
 
 export class EditorShell {
@@ -24,6 +26,7 @@ export class EditorShell {
   /** the single outliner (filled by the Editor) */
   readonly outlinerHost = el('div');
   private recBtn!: HTMLButtonElement;
+  private allBtn!: HTMLButtonElement;
   private tabBar = el('div', 'tabs');
   private tabs: Array<{ name: string; btn: HTMLButtonElement; pane: HTMLElement; cb?: (on: boolean) => void }> = [];
   private statusEl = el('div');
@@ -79,6 +82,9 @@ export class EditorShell {
   /** the record button shows whether a recording is running */
   setRecording(on: boolean): void { if (this.recBtn.classList.contains('on') === on) return; this.recBtn.textContent = on ? '■ stop rec' : '● record'; this.recBtn.classList.toggle('on', on); }
 
+  /** the play-all button shows whether a run is going */
+  setPlayingAll(on: boolean): void { if (this.allBtn.classList.contains('on') === on) return; this.allBtn.textContent = on ? '■ stop all' : '▶ play all tests'; this.allBtn.classList.toggle('on', on); }
+
   private buildFooter(host: ShellHost): HTMLElement {
     const footer = el('footer');
     const picker = (accept: string, multiple: boolean, cb: (files: File[]) => void): HTMLInputElement => {
@@ -95,13 +101,14 @@ export class EditorShell {
     };
     const grid = (...b: HTMLButtonElement[]): HTMLElement => { const d = el('div', 'bar'); d.append(...b); return d; };
     this.recBtn = btn('● record', 'start / stop recording a run (R); the file downloads when you stop', () => host.onToggleRecord());
+    this.allBtn = btn('▶ play all tests', 'load every recording in test/fixtures and play them all at once, in real time, each with its own ghost', () => host.onTogglePlayAll());
     footer.append(
       el('h3', '', 'Level'),
       grid(btn('load level', '3dcraft project .zip (or level.bin + level.json). The project\'s own lights are ignored.', () => level.click())),
       grid(btn('load level data', 'apply exported level data (lights, triggers, spawn, tuning, look) to the loaded level', () => data.click()),
         btn('export level data', 'save everything set up in the editor as one JSON file', () => host.onExportData())),
       el('h3', '', 'Replay'),
-      grid(this.recBtn, btn('load replay', 'play back a recording', () => replay.click())),
+      grid(this.recBtn, btn('load replay', 'play back a recording', () => replay.click()), this.allBtn),
     );
     return footer;
   }

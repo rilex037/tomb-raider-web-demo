@@ -8,6 +8,10 @@ import { refuse } from '@/modules/lara/diagnostics/trace';
 import { grabReleased } from '@/modules/lara/checks/basic';
 import type { LaraController } from '@/modules/lara/LaraController';
 
+// OpenLara: the front collision is probed with ZERO velocity, 128 units ahead of her centre, with LARA_RADIUS (100) —
+// so the wall must lie within 228 units (0.445 m) of her, whatever her speed
+const LARA_RADIUS = 100 * S;   // + T.grabReachAhead (OpenLara: 128 u)
+
 /** OpenLara c_checkHang: do her hands cross a ledge top this tick? Returns true when she grabbed. */
 export function checkHang(L: LaraController, heightUnits: number): boolean {
   if (grabReleased(L)) return false;
@@ -15,14 +19,27 @@ export function checkHang(L: LaraController, heightUnits: number): boolean {
   const span = Math.abs(L.vSpeed) * S + T.grabTolerance;
   const lo = handsNow - span, hi = handsNow + span;
   const heading = L.stateId === ST.REACH || L.stateId === ST.JUMP_UP || L.stateId === ST.FALL ? L.yaw : L.moveAngle;
-  const ledge = findLedge(L, heading, [heightUnits * S - 0.3], 0.2 + 0.6 + Math.abs(L.hSpeed) * S, lo, hi);
+  // OpenLara: in REACH she can only grab on the way down (velocity.y >= 0); UP_JUMP may grab while rising
+  if (L.stateId === ST.REACH && L.vSpeed < 0) return refuse(L, 'hang', 'rising', { vSpeed: L.vSpeed });
+  const ledge = findLedge(L, heading, [heightUnits * S - 0.3], LARA_RADIUS + T.grabReachAhead, lo, hi);
   if (!ledge) return refuse(L, 'hang', 'no-ledge', { lo, hi });
   if (ledge.headroom < T.hangClearance) return refuse(L, 'hang', 'headroom', { headroom: ledge.headroom });
-  if (L.stateId === ST.REACH && L.ci.m.floor < 200) return refuse(L, 'hang', 'floor-too-close', { floor: L.ci.m.floor });
+  if (L.stateId === ST.REACH) {
+    // the hanging pose must clear the floor (feet above it). NOT "she is high above the floor now": a jump from a lowered
+    // platform keeps her close to the floor the whole time and the ledge is still perfectly grabbable
+    const hangFeetY = ledge.topY - L.wad.top(A.HANG, 0) * S, floorY = L.pos.y - L.ci.m.floor * S;
+    if (hangFeetY < floorY + 0.05) return refuse(L, 'hang', 'floor-too-close', { hangFeetY, floorY });
+  }
 
   // crossing test on the hand height (h = ledge - hands in TR terms)
   const h = (handsNow - ledge.topY) * U, v = h + L.vSpeed;
-  if ((h < 0 && v < 0) || (h > 0 && v > 0)) return refuse(L, 'hang', 'not-crossed', { h, v, topY: ledge.topY, handsNow });
+  if (L.stateId === ST.REACH || L.stateId === ST.JUMP_UP) {
+    // OpenLara: the hands only have to be within 64 units of the ledge top (a jump whose apex stops just short still grabs)
+    // ...or have swept through the ledge top this tick: at 130 u/tick she falls more than the 128 u window is wide, so a
+    // plain |h| < 64 test can step right over the ledge (hands +65 one tick, -67 the next)
+    const crossed = h * v < 0;
+    if (Math.abs(h) >= 64 && !crossed) return refuse(L, 'hang', 'out-of-range', { h, topY: ledge.topY, handsNow });
+  } else if ((h < 0 && v < 0) || (h > 0 && v > 0)) return refuse(L, 'hang', 'not-crossed', { h, v, topY: ledge.topY, handsNow });   // FALL re-catch: must pass through the top
 
   const was = L.stateId;
   L.yaw = Math.atan2(-ledge.nx, -ledge.nz); L.moveAngle = L.yaw;

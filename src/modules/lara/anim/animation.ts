@@ -1,7 +1,11 @@
-import { S } from '@/modules/lara/constants';
+import { D2R, S } from '@/modules/lara/constants';
+import { ST } from '@/modules/lara/ids';
 import { STATE_NAMES } from '@/modules/lara/stateNames';
 import type { LaraController } from '@/modules/lara/LaraController';
 import type { WadAnim } from '@/modules/lara/data/WadData';
+
+/** Jumps that fly sideways / backwards: heading relative to her facing, in the same convention as cAngle (+ = to her right). */
+const JUMP_HEADING: Readonly<Record<number, number>> = { [ST.JUMP_L]: -90, [ST.JUMP_R]: 90, [ST.JUMP_BACK]: 180 };
 
 /** Start animation `index` (TR SetAnimation). updateState also resets the goal to the animation's own state. */
 export function animSet(L: LaraController, index: number, updateState: boolean, frameOffset = 0): void {
@@ -59,6 +63,11 @@ export function animProcess(L: LaraController): void {
   } else {
     L.hSpeed = (a.speed + a.accel * (L.frame - a.fs));
   }
+  // The heading belongs to the state she is in NOW (OpenLara: angleExt comes from `state` every frame). Left to the state's
+  // collide step it would still be the previous state's (forward) on the first tick of the jump, and the launch speed set just
+  // above would shove her 0.2 m forward — into the wall she is facing — before the jump turns sideways.
+  const jh = JUMP_HEADING[ns];
+  if (jh !== undefined) L.moveAngle = L.yaw - jh * D2R;
   L.pos.x += Math.sin(L.moveAngle) * L.hSpeed * S * k;
   L.pos.z += Math.cos(L.moveAngle) * L.hSpeed * S * k;
 

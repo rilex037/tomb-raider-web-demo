@@ -43,6 +43,7 @@ node_modules/
 *.sln
 *.sw?
 *.zip
+*.7z
 
 # test fixture (level + recording used by npm test)
 !test/fixtures/*.zip

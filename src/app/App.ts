@@ -4,7 +4,7 @@ import { LevelRuntime, loadLevelFiles } from '@/modules/level';
 import { TriggerSystem, type TriggerDef } from '@/modules/triggers';
 import { Editor } from '@/modules/editor';
 import { look } from '@/modules/look';
-import { DebugSession } from '@/modules/debug';
+import { DebugSession, type RecFile } from '@/modules/debug';
 import { InputHandler, buildLaraInput, isTyping } from '@/modules/input';
 import { BlobShadow, CharacterLook, Stage, createObjectMaterial } from '@/modules/render';
 import { Hud } from '@/modules/hud';
@@ -125,6 +125,7 @@ export class App {
       onExportData: () => this.exportLevelData(),
       onToggleRecord: () => this.debug.toggleRecord(),
       onLoadReplay: (file) => { void this.debug.loadFile(file); },
+      onTogglePlayAll: () => { void this.togglePlayAll(); },
     });
   }
 
@@ -142,6 +143,19 @@ export class App {
       status: (m) => this.editor.setStatus(m),
       lightAt: (p) => this.level.lightAt(new THREE.Vector3(p.x, p.y + 0.8, p.z)),
     });
+  }
+
+  /** every regression recording (test/fixtures/*.rec.json), loaded on demand and played at once */
+  private async togglePlayAll(): Promise<void> {
+    if (this.debug.playingAll) { this.debug.stopAll(); this.editor.setStatus('stopped'); return; }
+    try {
+      const files = import.meta.glob('../../test/fixtures/*.rec.json');
+      const recs = await Promise.all(Object.entries(files).map(async ([path, load]) => ({
+        name: path.slice(path.lastIndexOf('/') + 1).replace('.rec.json', ''),
+        rec: ((await load()) as { default: RecFile }).default,
+      })));
+      this.debug.playAll(recs);
+    } catch (err) { this.editor.setStatus(`play all failed: ${(err as Error).message}`); }
   }
 
   // ---------------------------------------------------------------- levels
@@ -283,7 +297,8 @@ export class App {
 
   private update(): void {
     const now = performance.now();
-    const dt = Math.min(0.1, (now - this.lastT) / 1000);
+    const elapsed = (now - this.lastT) / 1000;
+    const dt = Math.min(0.1, elapsed);
     this.lastT = now;
     const mouse = this.input.consumeMouse();
     const L = this.lara;
@@ -298,7 +313,7 @@ export class App {
     if (this.flags.god) L.health = T.maxHealth;
     this.debug.frame(dt, inp, L.enabled, this.chase.yaw);
     L.renderFrame();
-    this.debug.step(dt);
+    this.debug.step(Math.min(0.5, elapsed));   // ghosts follow the wall clock, so a slow frame doesn't slow the replay down
 
     // Lara: solved light at her position (same maths as the vertex solve, no three.js light)
     const p = L.pos;
@@ -309,11 +324,12 @@ export class App {
     if (!this.editor.active) this.chase.update(this.stage.camera, L, this.level.world, mouse, dt, this.input.mode === 'tank');
     this.editor.update(dt);
     this.editor.setRecording(this.debug.recorder.active);
-    const ghost = this.debug.ghostRig;
+    this.editor.setPlayingAll(this.debug.playingAll);
+    const ghosts = this.debug.ghostRigs;
     const play = !this.editor.active;
     this.look.fadeNear(this.rig, this.stage.camera, dt, true, play);
-    if (ghost) this.look.fadeNear(ghost, this.stage.camera, dt, false, play);
-    CharacterLook.applyShading(ghost ? [this.rig, ghost] : [this.rig], (p) => this.level.lightsNear(p), this.stage.camera);
+    for (const g of ghosts) this.look.fadeNear(g, this.stage.camera, dt, false, play);
+    CharacterLook.applyShading([this.rig, ...ghosts], (p) => this.level.lightsNear(p), this.stage.camera);
     this.updateHud(dt);
   }
 
