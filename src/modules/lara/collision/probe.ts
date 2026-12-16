@@ -13,7 +13,7 @@ export function probe(L: LaraController, x: number, z: number, height: number, w
   let floor: number, ceil: number;
   if (fl) {
     floor = (L.pos.y - fl.y) * U;
-    const c = w.ceiling(x, z, fl.y + 0.02, yTop + 25);
+    const c = w.ceiling(x, z, Math.max(fl.y, L.pos.y) + 0.02, yTop + 25);
     ceil = c ? (yTop - c.y) * U : -DEEP;
   } else {
     // nothing under head height: a solid column (wall) or a bottomless hole

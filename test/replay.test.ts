@@ -17,6 +17,7 @@ const cases = [
   "run-jump-grab",
   "low-platform-grab",
   "run-jump-fast-fall-grab",
+  "sloped-ledge-shimmy-climb",
 ].map((name) => ({
   name,
   zip: `${FIXTURES}/aaa.zip`,

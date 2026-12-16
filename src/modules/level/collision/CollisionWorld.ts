@@ -19,9 +19,9 @@ export class CollisionWorld {
     for (const m of this.meshes) { const h = m.ray(ox, oy, oz, dx, dy, dz, maxT); if (h && (!best || h.t < best.t)) best = h; }
     return best;
   }
-  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3): boolean {
+  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3, maxFloorNy?: number): boolean {
     let hit = false;
-    for (const m of this.meshes) if (m.pushOut(c, r, outN)) hit = true;
+    for (const m of this.meshes) if (m.pushOut(c, r, outN, maxFloorNy)) hit = true;
     return hit;
   }
 }

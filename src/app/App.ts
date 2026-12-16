@@ -309,6 +309,7 @@ export class App {
     L.input = inp;
     L.enabled = !this.editor.active;
     this.triggers.update(dt, inp, !this.editor.active);
+    this.level.update(dt, L.pos, this.stage.camera.position, this.editor.active);
     L.tick(dt);
     if (this.flags.god) L.health = T.maxHealth;
     this.debug.frame(dt, inp, L.enabled, this.chase.yaw);

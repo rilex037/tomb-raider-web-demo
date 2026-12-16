@@ -14,6 +14,7 @@ import { Props, type PropMaterialFactory } from '@/modules/level/runtime/Props';
 import { loadTexture } from '@/modules/level/runtime/textures';
 import { defaultRoom } from '@/modules/level/runtime/defaultRoom';
 import type { LevelContent } from '@/modules/level/runtime/content';
+import { buildTrLevel, type BuiltTrLevel } from '@/modules/level/tr/buildTrLevel';
 
 export interface LevelRuntimeDeps {
   scene: THREE.Scene;
@@ -22,9 +23,17 @@ export interface LevelRuntimeDeps {
   defaultTextureUrl?: string;
 }
 
+interface PolyEntry {
+  model: PolyModel;
+  xf: LevelTransform;
+  mesh: LevelMesh;
+  tris: TriMesh;
+  field: LightField | null;
+}
+
 /**
- * The level that is currently loaded: block model, rendered mesh, lights (solved live into vertex colours),
- * sky, props and the collision world built from them. Knows nothing about Lara, triggers or editors.
+ * The level that is currently loaded: block model(s) or classic TR3 level, rendered mesh(es),
+ * lights (solved live into vertex colours), sky, props and the collision world built from them.
  */
 export class LevelRuntime {
   readonly world = new CollisionWorld();
@@ -39,11 +48,10 @@ export class LevelRuntime {
   private scene: THREE.Scene;
   private props: Props;
   private billboards: Billboards;
-  private mesh: LevelMesh | null = null;
-  private tris: TriMesh | null = null;
+  private entries: PolyEntry[] = [];
+  private trBuilt: BuiltTrLevel | null = null;
   private materials = new Map<string, THREE.Texture>();
   private defaultTexture: THREE.Texture | null = null;
-  private field: LightField | null = null;
   private pumpTimer: number | null = null;
   private hinted: Set<string> | null = new Set();   // lights the caller said it touched; null = compare them all
   private lightListeners: Array<() => void> = [];
@@ -70,12 +78,11 @@ export class LevelRuntime {
     this.lights = c.lights.map(normalizeLight);
     if (c.ambient !== null) this.ambient = c.ambient;
     this.sky.setDef(c.sky, this.scene);
-    this.rebuildMesh();   // collision triangles must exist before the spawn lookup
+    this.rebuildMeshes(c);   // collision triangles must exist before the spawn lookup
     const failed = await this.props.build(c.props);   // glbs from the project (none for level.bin loads / the default room)
     failed.push(...await this.billboards.build(c.images));   // image items: camera-facing billboards (trees)
-    this.spawn.copy(c.spawn ?? new THREE.Vector3(0, this.groundTopAt(0, 0, 2, 1.65), 0));
     this.rebuildWorld();
-    this.field = null;
+    this.spawn.copy(c.spawn ?? new THREE.Vector3(0, this.groundTopAt(0, 0, 2, 1.65), 0));
     this.solveNow();   // a new level shows lit at once; edits afterwards are incremental
     return failed;
   }
@@ -105,17 +112,26 @@ export class LevelRuntime {
   }
 
   private step(budgetMs = 6): void {
-    if (!this.mesh) return;
-    if (!this.field || this.field.model !== this.model || this.field.xf !== this.xf) { this.field = new LightField(this.model, this.xf, this.lights); this.hinted = null; }
-    const f = this.field;
+    if (this.entries.length === 0) return;
     const ids = this.hinted ? [...this.hinted] : undefined;
     this.hinted = new Set();
-    f.sync(this.lights, this.ambient, look.settings.lightBlend, ids);
-    const done = f.pump(budgetMs);
-    this.mesh.applyLightCorners(f.colors, done);
-    const regions = f.takeRegions();
-    if (regions === 'all' || regions.length > 0) { this.props.relight(f, regions); this.billboards.relight(f, regions); }
-    if (f.pending > 0) this.pumpTimer = window.setTimeout(() => { this.pumpTimer = null; this.step(); }, 0);
+    const perEntry = budgetMs === Infinity ? Infinity : Math.max(1, budgetMs / this.entries.length);
+    let totalPending = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const e = this.entries[i];
+      if (!e.field) e.field = new LightField(e.model, e.xf, this.lights);
+      e.field.sync(this.lights, this.ambient, look.settings.lightBlend, ids);
+      const done = e.field.pump(perEntry);
+      e.mesh.applyLightCorners(e.field.colors, done);
+      if (i === 0) {
+        const regions = e.field.takeRegions();
+        if (regions === 'all' || regions.length > 0) { this.props.relight(e.field, regions); this.billboards.relight(e.field, regions); }
+      } else {
+        e.field.takeRegions();
+      }
+      totalPending += e.field.pending;
+    }
+    if (totalPending > 0) this.pumpTimer = window.setTimeout(() => { this.pumpTimer = null; this.step(); }, 0);
   }
 
   /** switch a light on / off by id (off keeps its intensity so it can come back) */
@@ -132,18 +148,30 @@ export class LevelRuntime {
 
   /** solved light at a point (the same maths as the vertex solve, through the light grid) */
   lightAt(p: THREE.Vector3, half = 0.7): [number, number, number] {
-    return this.field ? this.field.at(p, { half }) : [this.ambient, this.ambient, this.ambient];
+    const f = this.entries[0]?.field;
+    if (f) return f.at(p, { half });
+    if (this.trBuilt) return this.trBuilt.lightAt(p, this.ambient);
+    return [this.ambient, this.ambient, this.ambient];
   }
 
   /** the lights whose range reaches a world point (shading direction, gizmos …) */
-  lightsNear(p: THREE.Vector3): readonly LightDef[] { return this.field ? this.field.nearby(p) : this.lights; }
+  lightsNear(p: THREE.Vector3): readonly LightDef[] {
+    const f = this.entries[0]?.field;
+    return f ? f.nearby(p) : this.lights;
+  }
 
   // ---------- queries ----------
   /** Floor under (x,z) at or below `fromY`: mesh first, the block grid as fallback. */
   groundTopAt(x: number, z: number, fromY = 2, headroom = 0): number {
-    if (this.tris) {
-      const h = this.tris.ground(x, z, fromY, -40);
+    for (const e of this.entries) {
+      const h = e.tris.ground(x, z, fromY, -40);
       if (h) return h.y;
+    }
+    if (this.trBuilt) {
+      for (const t of this.trBuilt.tris) {
+        const h = t.ground(x, z, fromY, -40);
+        if (h) return h.y;
+      }
     }
     return gridGroundTop(this.model, this.xf, x, z, fromY, headroom);
   }
@@ -152,11 +180,20 @@ export class LevelRuntime {
   viewPoint(camera: THREE.Camera): THREE.Vector3 {
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(0, 0), camera);
-    if (this.mesh) {
-      const hits = ray.intersectObjects(this.mesh.group.children, true);
+    const roots = [
+      ...this.entries.flatMap((e) => e.mesh.group.children),
+      ...(this.trBuilt ? this.trBuilt.group.children : []),
+    ];
+    if (roots.length > 0) {
+      const hits = ray.intersectObjects(roots, true);
       if (hits.length > 0) return hits[0].point.clone().add(new THREE.Vector3(0, 0.3, 0));
     }
     return new THREE.Vector3(0, this.groundTopAt(0, 0) + 0.5, 0);
+  }
+
+  /** advance per-frame level animations (classic TR animated textures) */
+  update(dt: number, laraPos?: THREE.Vector3, camPos?: THREE.Vector3, editorActive = false): void {
+    this.trBuilt?.update(dt, laraPos, camPos, editorActive, this.world);
   }
 
   /** advance the sky */
@@ -165,20 +202,38 @@ export class LevelRuntime {
   }
 
   // ---------- internals ----------
-  private rebuildMesh(): void {
-    if (this.mesh) {
-      this.scene.remove(this.mesh.group);
-      for (const p of this.mesh.parts) { p.mesh.geometry.dispose(); p.material.dispose(); }
+  private rebuildMeshes(c: LevelContent): void {
+    for (const e of this.entries) {
+      this.scene.remove(e.mesh.group);
+      for (const p of e.mesh.parts) { p.mesh.geometry.dispose(); p.material.dispose(); }
     }
-    this.mesh = buildLevelMesh(this.model, this.xf, this.materials, this.defaultTexture);
-    this.scene.add(this.mesh.group);
-    this.tris = triMeshFromLevelMesh(this.mesh);
+    this.entries = [];
+    if (this.trBuilt) {
+      this.scene.remove(this.trBuilt.group);
+      this.trBuilt.dispose();
+      this.trBuilt = null;
+    }
+
+    if (c.tr) {
+      this.trBuilt = buildTrLevel(c.tr);
+      this.scene.add(this.trBuilt.group);
+      return;
+    }
+
+    const specs = [{ model: c.model, xf: c.xf }, ...(c.extraModels ?? [])];
+    this.entries = specs.map(({ model, xf }) => {
+      const mesh = buildLevelMesh(model, xf, this.materials, this.defaultTexture);
+      this.scene.add(mesh.group);
+      const tris = triMeshFromLevelMesh(mesh);
+      return { model, xf, mesh, tris, field: null };
+    });
   }
 
   /** collision = level triangles + solid prop triangles */
   private rebuildWorld(): void {
     this.world.meshes = [];
-    if (this.tris) this.world.meshes.push(this.tris);
+    for (const e of this.entries) this.world.meshes.push(e.tris);
+    if (this.trBuilt) for (const t of this.trBuilt.tris) this.world.meshes.push(t);
     for (const p of this.props.tris) this.world.meshes.push(p);
   }
 }

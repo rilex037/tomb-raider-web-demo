@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { PolyModel } from '@/modules/level/poly';
 import { loadProject, largestPoly } from '@/modules/level/project';
 import { normalizeLight, type LightDef, type LevelTransform } from '@/modules/level/lightsolve';
-import type { SkyDef } from '@/modules/level/sky';
+import { defaultSky, type SkyDef } from '@/modules/level/sky';
+import { readZip } from '@/modules/level/zip';
+import { parseTr3 } from '@/modules/level/tr/parseTr3';
 import { textureFromBytes } from '@/modules/level/runtime/textures';
 import type { LevelContent } from '@/modules/level/runtime/content';
 
@@ -21,23 +23,34 @@ export interface LoadedLevel {
 type Sidecar = Record<string, unknown>;
 const vec3 = (a: unknown): [number, number, number] | null => (Array.isArray(a) && a.length === 3 ? [a[0], a[1], a[2]] : null);
 
+interface TrManifest {
+  format?: string;
+  engine?: string;
+  file?: string;
+  ambient?: number;
+  sky?: SkyDef | null;
+  laraSpawn?: [number, number, number];
+}
+
 /**
  * Accepts a 3dcraft project .zip (optionally with a level.json saved from this editor next to it),
- * or a level.bin + level.json pair.
+ * a classic TR3 .zip (with tr-level.json or *.tr2), a raw .tr2 file, or a level.bin + level.json pair.
  */
 export async function loadLevelFiles(files: File[]): Promise<LoadedLevel> {
   const zip = files.find((f) => /\.zip$/i.test(f.name));
+  const tr2 = files.find((f) => /\.tr2$/i.test(f.name));
   const bin = files.find((f) => /\.bin$/i.test(f.name));
   const json = files.find((f) => /\.json$/i.test(f.name));
   let sc: Sidecar | null = null;
   if (json) { try { sc = JSON.parse(await json.text()) as Sidecar; } catch { sc = null; } }
 
   let content: LevelContent, status: string;
-  if (zip) ({ content, status } = await fromProject(zip, sc));
+  if (tr2) ({ content, status } = await fromTrBuffer(tr2.name, await tr2.arrayBuffer(), null, sc));
+  else if (zip) ({ content, status } = await fromZip(zip, sc));
   else if (bin && json) ({ content, status } = await fromBinAndJson(bin, json, sc!));
-  else throw new Error('load a 3dcraft project .zip, or level.bin + level.json together');
+  else throw new Error('load a 3dcraft / TR3 .zip, a .tr2 file, or level.bin + level.json together');
 
-  const src = (zip ?? bin)!;
+  const src = (tr2 ?? zip ?? bin)!;
   return {
     content, status, key: `${src.name}:${src.size}`,
     events: sc && Array.isArray(sc.events) ? (sc.events as unknown[]) : null,
@@ -45,13 +58,91 @@ export async function loadLevelFiles(files: File[]): Promise<LoadedLevel> {
   };
 }
 
-async function fromProject(zip: File, sc: Sidecar | null): Promise<{ content: LevelContent; status: string }> {
-  const pd = await loadProject(await zip.arrayBuffer());
+async function fromZip(zip: File, sc: Sidecar | null): Promise<{ content: LevelContent; status: string }> {
+  const buf = await zip.arrayBuffer();
+  const entries = await readZip(buf);
+
+  // Check for classic TR manifest (tr-level.json) or raw *.tr2 inside the zip
+  let manifest: TrManifest | null = null;
+  for (const [name, bytes] of entries) {
+    if (/(^|\/)tr-level\.json$/i.test(name)) {
+      try { manifest = JSON.parse(new TextDecoder().decode(bytes)) as TrManifest; } catch { manifest = null; }
+      break;
+    }
+  }
+  const targetFile = manifest?.file;
+  let trName: string | null = null;
+  let trBytes: Uint8Array | null = null;
+  if (manifest?.format === 'tr-classic' || targetFile) {
+    for (const [name, bytes] of entries) {
+      if ((targetFile && (name === targetFile || name.endsWith('/' + targetFile))) || (!targetFile && /\.tr2$/i.test(name))) {
+        trName = name;
+        trBytes = bytes;
+        break;
+      }
+    }
+  } else {
+    for (const [name, bytes] of entries) {
+      if (/\.tr2$/i.test(name)) { trName = name; trBytes = bytes; break; }
+    }
+  }
+
+  if (trBytes && trName) {
+    const ab = trBytes.buffer.slice(trBytes.byteOffset, trBytes.byteOffset + trBytes.byteLength) as ArrayBuffer;
+    return fromTrBuffer(trName, ab, manifest, sc);
+  }
+
+  return fromProject(buf, sc);
+}
+
+async function fromTrBuffer(
+  name: string,
+  buf: ArrayBuffer,
+  manifest: TrManifest | null,
+  sc: Sidecar | null,
+): Promise<{ content: LevelContent; status: string }> {
+  const tr = parseTr3(buf);
+  let lights = tr.lights;
+  let ambient: number | null = typeof manifest?.ambient === 'number' ? manifest.ambient : 0.15;
+  let sky: SkyDef | null = manifest?.sky !== undefined ? manifest.sky : defaultSky();
+  let spawn: THREE.Vector3 | null = tr.laraSpawn
+    ? new THREE.Vector3(tr.laraSpawn[0], tr.laraSpawn[1], tr.laraSpawn[2])
+    : null;
+  if (manifest?.laraSpawn) spawn = new THREE.Vector3(...manifest.laraSpawn);
+  if (sc) {
+    if (Array.isArray(sc.lights) && (sc.lights as LightDef[]).length) lights = (sc.lights as unknown[]).map(normalizeLight);
+    if (typeof sc.ambient === 'number') ambient = sc.ambient;
+    if (sc.sky && typeof sc.sky === 'object') sky = sc.sky as SkyDef;
+    const sp = vec3(sc.laraSpawn); if (sp) spawn = new THREE.Vector3(...sp);
+  }
+
+  return {
+    content: {
+      model: new PolyModel(),
+      xf: { origin: new THREE.Vector3(0, 0, 0), blockSize: 0.5 },
+      tr,
+      materials: new Map(),
+      lights,
+      ambient,
+      sky,
+      props: [],
+      images: [],
+      spawn,
+    },
+    status: `loaded TR3 "${name}" · ${tr.rooms.length} rooms · ${tr.objectTextures.length} textures · ${tr.items.length} items · ${tr.lights.length} lights`,
+  };
+}
+
+async function fromProject(buf: ArrayBuffer, sc: Sidecar | null): Promise<{ content: LevelContent; status: string }> {
+  const pd = await loadProject(buf);
   const p = largestPoly(pd);
   if (p.scale <= 0) throw new Error(`"${p.name}" has a degenerate scale`);
   const materials = new Map<string, THREE.Texture>();
   for (const [name, m] of pd.materialData) materials.set(name, await textureFromBytes(m.data, m.ext));
   const xf: LevelTransform = { origin: p.pos.clone(), blockSize: p.scale };
+  const extraModels = pd.polys
+    .filter((q) => q !== p && q.scale > 0)
+    .map((q) => ({ model: PolyModel.fromRecord(q.record), xf: { origin: q.pos.clone(), blockSize: q.scale } }));
   // the project's own lights are ignored: the rig is built in this editor (add them, or load saved level data)
   let lights: LightDef[] = [], ambient: number | null = null, spawn: THREE.Vector3 | null = null;
   // level data next to the zip (exported from this editor) brings lights / spawn / triggers with it
@@ -61,8 +152,8 @@ async function fromProject(zip: File, sc: Sidecar | null): Promise<{ content: Le
     const sp = vec3(sc.laraSpawn); if (sp) spawn = new THREE.Vector3(...sp);
   }
   return {
-    content: { model: PolyModel.fromRecord(p.record), xf, materials, lights, ambient, sky: pd.sky, props: pd.models, images: pd.images, spawn },
-    status: `loaded "${p.name}"${pd.polys.length > 1 ? ` (largest of ${pd.polys.length} block meshes)` : ''}` +
+    content: { model: PolyModel.fromRecord(p.record), xf, extraModels, materials, lights, ambient, sky: pd.sky, props: pd.models, images: pd.images, spawn },
+    status: `loaded "${p.name}"${pd.polys.length > 1 ? ` (+${pd.polys.length - 1} more block meshes)` : ''}` +
       ` · ${materials.size} materials · ${pd.models.length} props · ${pd.images.length} billboards` +
       (pd.lights.length ? ` · ${pd.lights.length} project lights ignored` : ''),
   };

@@ -7,7 +7,7 @@ export interface CollisionPort {
   floor(x: number, z: number, yTop: number, yBottom: number): GroundHit | null;
   ceiling(x: number, z: number, yBottom: number, yTop: number): GroundHit | null;
   ray(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxT: number): RayHit | null;
-  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3): boolean;
+  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3, maxFloorNy?: number): boolean;
 }
 
 /** What Lara needs from a renderable skeleton. */

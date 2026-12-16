@@ -75,5 +75,5 @@ export function canShimmy(L: LaraController, deltaDeg: number): boolean {
   const top = L.wad.top(L.anim, L.frame) * S;
   const at = L.pos.clone(); at.x += dx * 0.2; at.z += dz * 0.2;
   const ledge = findLedge(L, L.yaw, [top - 0.3], 0.2 + 0.45, L.pos.y + top - 0.45, L.pos.y + top + 0.45, at, true);
-  return !!ledge && ledge.headroom >= T.hangClearance && ledge.ny >= 0.9;
+  return !!ledge && ledge.headroom >= T.hangClearance && ledge.ny >= Math.cos(T.slideSlopeDeg * D2R);
 }

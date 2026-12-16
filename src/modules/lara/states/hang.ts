@@ -26,7 +26,7 @@ function cHang(L: LaraController, deltaDeg: number): void {
     const r = L.world.ray(L.pos.x, L.pos.y + 1.0, L.pos.z, Math.sin(L.moveAngle), 0, Math.cos(L.moveAngle), 0.45);
     blocked = (!!r && Math.abs(r.ny) < 0.5) || !canShimmy(L, deltaDeg);
   }
-  if (!ledge || ledge.headroom < T.hangClearance || ledge.ny < 0.9 || blocked) {
+  if (!ledge || ledge.headroom < T.hangClearance || blocked) {
     if (lateral) { L.pos.copy(L.prevPos); animSet(L, A.HANG, true, 21); }
     return;
   }
@@ -35,7 +35,7 @@ function cHang(L: LaraController, deltaDeg: number): void {
   L.pos.x = ledge.wx + ledge.nx * 100 * S; L.pos.z = ledge.wz + ledge.nz * 100 * S;
   const dy = ledge.topY - top - L.pos.y; if (Math.abs(dy) < 0.5) L.pos.y += dy;
   L.yaw += wrapPi(Math.atan2(-ledge.nx, -ledge.nz) - L.yaw) * 0.5;
-  if (!lateral && i.up && L.goal === ST.HANG && ledge.endOk && !L.mods.noClimb) {
+  if (!lateral && i.up && L.goal === ST.HANG && ledge.endOk && ledge.ny >= Math.cos(T.slideSlopeDeg * D2R) && !L.mods.noClimb) {
     if (ledge.headroom >= T.standHeight) L.goal = ST.GRABBING;                                   // CLIMB_ON (anim 97)
     else if (ledge.headroom >= T.crouchClearance) {                                              // TR4 HANG_TO_CROUCH (anim 287)
       animSet(L, A.HANG_TO_CROUCH, true); L.crouchWanted = true;

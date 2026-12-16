@@ -32,12 +32,12 @@ export function collideRoom(L: LaraController, height: number): void {
     let ox = 0, oz = 0, ceilHit = false;
     for (const h of hs) {
       c.set(p.x + ox, p.y + h, p.z + oz);
-      if (w.pushOut(c, R, n)) { ox = c.x - p.x; oz = c.z - p.z; if (n.y < -0.5) ceilHit = true; }
+      if (w.pushOut(c, R, n, slideCos)) { ox = c.x - p.x; oz = c.z - p.z; if (n.y < -0.5) ceilHit = true; }
     }
     ci.offset.set(ox, 0, oz);
     if (ceilHit && ci.m.ceil > -64) ci.type = 'CEIL';
-    const mv = ox * dx + oz * dz;                       // pushed against the movement direction?
-    if (mv < -0.02) ci.type = 'FRONT';
+    const pushLen = Math.hypot(ox, oz);                 // only treat head-on push-out (~45° cone) as FRONT; grazing slides
+    if (pushLen > 0.02 && (ox * dx + oz * dz) / pushLen < -0.7) ci.type = 'FRONT';
   }
 
   // TR floor / ceiling rules for the front probe

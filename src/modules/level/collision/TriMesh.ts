@@ -141,7 +141,7 @@ export class TriMesh {
 
   /** Push a sphere out of every surface it penetrates. Returns the contact normals' strongest
    *  upward / downward components so the caller can tell floor from ceiling. */
-  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3): boolean {
+  pushOut(c: THREE.Vector3, r: number, outN: THREE.Vector3, maxFloorNy = 1): boolean {
     let hit = false;
     const q = new THREE.Vector3(), d = new THREE.Vector3();
     const p = this.p, nr = this.nrm;
@@ -150,6 +150,7 @@ export class TriMesh {
       this.each(c.x - r, c.x + r, c.z - r, c.z + r, (t) => {
         const o = t * 9;
         const nx = nr[t * 3], ny = nr[t * 3 + 1], nz = nr[t * 3 + 2];
+        if (maxFloorNy < 1 && ny >= maxFloorNy) return;
         const sd = nx * (c.x - p[o]) + ny * (c.y - p[o + 1]) + nz * (c.z - p[o + 2]);
         if (sd < 0 || sd >= r) return;   // behind the surface (inside solid) or too far
         closest(c, p, o, q);

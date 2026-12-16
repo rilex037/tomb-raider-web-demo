@@ -26,7 +26,7 @@ export const T = {
 
   // slopes on a mesh (TR floor data stores 2-click vs 3-click slants; a mesh gives a continuous angle)
   walkSlopeDeg: 28,        // ledge tops flatter than this count as standable
-  slideSlopeDeg: 31,       // steeper than this she can't climb it, and slides if she stands on it
+  slideSlopeDeg: 36,       // steeper than this she can't climb it, and slides if she stands on it (TR: 2-click diagonal = 35.26°, 3-click = 36.87°)
 
   // look
   laraTexScale: 0.5,       // texture quantisation: 1 = atlas resolution, 0.5 = the chunky retro look, 0.25 = very chunky
